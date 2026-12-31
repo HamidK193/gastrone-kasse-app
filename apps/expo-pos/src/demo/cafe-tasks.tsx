@@ -2,18 +2,21 @@ import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { Board, SharedTable, Station, Ticket } from '../../../../packages/shift/live';
 import { allPartiesFinished, partyLabel, selectedParty, tableParties } from '../../../../packages/shift/parties';
+import { roomTables, takeawayDesk } from '../../../../packages/shift/takeaway';
 import { Button, EmptyState, PressableScale, Segmented, StatusBadge, Txt, space, useLayoutMetrics } from './design/index';
 import { taskSize, toolRow } from './cafe-density';
 import { CafeGrid } from './cafe-layout';
 import { ActionButton, Articles, CompactRow, microOf, PlaceLine, rowBody, rows } from './cafe-rows';
 import { useSizeControl } from './cafe-size-control';
 import { SharedFrame, TicketLines, type ShiftView } from './shared-frame';
-import { placeName } from './place';
+import { calledName, placeName } from './place';
 import { TestPayment } from './cafe-checkout';
 import { articleSummary, currentTable, settlement, stationName, timeOf } from './shared-order';
 import { ClearActivity, TicketActivity } from './cafe-visit';
 import { ServiceTable } from './shared-service';
 import { ActivityStrip } from './cafe-strip';
+import { readyTakeaways } from './cafe-takeaway';
+import { usePickup } from './cafe-takeaway-view';
 import { boardTime, ticketMinutes } from './cafe-wait';
 
 const statusName = { queued: 'Gesendet', ready: 'Bereit', served: 'Serviert' } as const;
@@ -37,6 +40,7 @@ export function CafeTasks({ board, view, openStation }: {
   const size = taskSize({ width, fontScale, level: sizing.level });
   const service = board.teamOperations || view.station === 'service';
   const online = view.state.status === 'online';
+  const pickup = usePickup(view);
   function openTable(table: SharedTable | null, clear = false, partyId?: string) {
     select(table && { table, partyId });
     setClearVersion(clear ? table?.version : undefined);
@@ -48,7 +52,7 @@ export function CafeTasks({ board, view, openStation }: {
       leave={leave} onUpdate={openTable} />;
     return (
       <SharedFrame {...view} title={placeName(selected.table)} onBack={leave}>
-        <EmptyState title="Belegung geändert" icon="swap" action={{ label: 'Zu den Aufgaben', onPress: leave }} />
+        <EmptyState {...selected.table.takeaway ? { title: 'Bestellung beendet', icon: 'bag' as const } : { title: 'Belegung geändert', icon: 'swap' as const }} action={{ label: 'Zu den Aufgaben', onPress: leave }} />
       </SharedFrame>
     );
   }
@@ -61,10 +65,11 @@ export function CafeTasks({ board, view, openStation }: {
     if (serviceFilter) return [visit];
     const served = visit.served.filter(entry => stationName[entry.station] === filter);
     return served.length ? [{ ...visit, served }] : [];
-  }) : [];
+  }).map(visit => ({ ...visit, takeaway: visit.tableId >= takeawayDesk })) : [];
   const completedKeys = new Set(completed.map(visit => visit.visitId));
   const tickets = board.tables.flatMap(table => table.tickets.map(ticket => ({ table, ticket })))
-    .filter(({ table, ticket }) => !completedKeys.has(table.visitId ?? '') && visible(ticket) &&
+    // Von einer Mitnahme zeigt die Liste nur, was noch zu machen ist. Fertig steht sie einmal für alle Bons da.
+    .filter(({ table, ticket }) => !completedKeys.has(table.visitId ?? '') && visible(ticket) && !(table.takeaway && ticket.status === 'ready') &&
       (filter === 'Alle Bereiche' || (filter === 'Service' ? ticket.status !== 'queued' : stationName[ticket.station] === filter)))
     .sort((a, b) => order[a.ticket.status] - order[b.ticket.status] || a.ticket.at.localeCompare(b.ticket.at));
   const groupOf = (table: SharedTable, ticket: Ticket) => board.tableParties ? ticket.partyId ?? table.visitId ?? undefined : undefined;
@@ -81,6 +86,7 @@ export function CafeTasks({ board, view, openStation }: {
       : !view.client.getDraft(table).length;
   }
   function serviceAction(table: SharedTable, ticket: Ticket) {
+    if (table.takeaway) return null;
     const partyId = groupOf(table, ticket);
     const open = () => openTable(table, false, partyId);
     if (firstGroup.get(groupKey(table, ticket)) === ticket) {
@@ -104,16 +110,18 @@ export function CafeTasks({ board, view, openStation }: {
   }
   const showService = (board.teamOperations ? status !== 'Erledigt' : status === 'Alle') && serviceFilter;
   const checkout = view.cafe?.checkout;
-  const serviceTasks = showService ? board.tables.filter(table => {
+  const rooms = roomTables(board.tables);
+  const serviceTasks = showService ? rooms.filter(table => {
     if (table.status !== 'open') return table.status === 'cleaning' || table.status === 'seated';
     if (!board.teamOperations) return board.tableParties && !table.tickets.length && allPartiesFinished(table);
     return (board.tableParties || table.tickets.length > 0) && settlement(table, board, checkout?.receipt(table.visitId)).canClear;
   }) : [];
-  const payments = showService && board.teamOperations ? board.tables.flatMap(table => {
+  const payments = showService && board.teamOperations ? rooms.flatMap(table => {
     const groups = board.tableParties ? tableParties(table).map(p => p.id) : [undefined];
     return groups.filter(id => settlement(table, board, checkout?.receipt(table.visitId, id), id).due)
       .map(partyId => ({ table, partyId }));
   }) : [];
+  const orders = showService || (!board.teamOperations && status === 'Bereit' && serviceFilter) ? readyTakeaways(board) : [];
   const now = boardTime(board, view.state.lastSync);
   const station = stationOf[filter];
   return (
@@ -141,7 +149,7 @@ export function CafeTasks({ board, view, openStation }: {
         <Txt variant="caption" weight="semibold">Gemeinsame Bons</Txt>
         <Txt variant="caption" tone="secondary" tabular>{tickets.length === 1 ? '1 Bon' : tickets.length + ' Bons'}</Txt>
       </View>
-      {!tickets.length && !serviceTasks.length && !payments.length && !completed.length ? (
+      {!tickets.length && !serviceTasks.length && !payments.length && !orders.length && !completed.length ? (
         <EmptyState icon="check-circle" title="Keine Aufgaben in dieser Auswahl"
           message={online ? 'Neue Bons erscheinen hier automatisch.' : 'Bitte Verbindung prüfen.'} />
       ) : null}
@@ -152,6 +160,25 @@ export function CafeTasks({ board, view, openStation }: {
               partyId={partyId} checkout={checkout} disabled={!online} hasDraft={!!view.client.getDraft(table, partyId).length} />
           </CompactRow>
         ))}
+        {orders.map(({ table, state, since }) => {
+          const name = calledName(table), partyId = board.tableParties ? table.visitId ?? undefined : undefined;
+          const open = () => openTable(table, false, partyId);
+          return (
+            <CompactRow key={'mitnehmen-' + table.visitId} testID="takeaway-task" size={size}>
+              {!service ? <View style={rowBody(size)}><PlaceLine name={name} detail={state.label} size={size} /></View> : state.paid ? (
+                <>
+                  <PressableScale accessibilityRole="button" accessibilityLabel={`${name} öffnen, ${state.label}`} onPress={open} style={rowBody(size)}>
+                    <PlaceLine name={name} detail={state.label} minutes={ticketMinutes({ at: since }, now)} size={size} />
+                  </PressableScale>
+                  <ActionButton title="Abgeholt" accessibilityLabel={`Abgeholt · ${name}`} action={size.button} disabled={pickup.disabled} onPress={() => pickup.collect(table)} />
+                </>
+              ) : (
+                <TestPayment compact size={size} place={name} open={open} table={table} board={board}
+                  partyId={partyId} checkout={checkout} disabled={!online} hasDraft={!!view.client.getDraft(table, partyId).length} />
+              )}
+            </CompactRow>
+          );
+        })}
         {serviceTasks.map(table => {
           const label = table.status === 'open' ? 'Tisch abräumen' : table.status === 'seated' ? 'Tisch übernehmen' : 'Tisch reinigen';
           const status = table.status === 'open' ? 'Abräumen' : table.status === 'seated' ? 'Übernahme' : 'Reinigung';
@@ -170,7 +197,7 @@ export function CafeTasks({ board, view, openStation }: {
           );
         })}
         {tickets.map(({ table, ticket }) => {
-          const title = placeName(table);
+          const title = calledName(table);
           const expanded = !service && disclosed === ticket.id;
           const partyId = groupOf(table, ticket);
           const group = partyId && tableParties(table).length > 1 ? partyLabel(table, partyId) : undefined;
@@ -209,7 +236,7 @@ export function CafeTasks({ board, view, openStation }: {
             </CompactRow>
           );
         })}
-        {completed.map(visit => (
+        {completed.map(({ takeaway, ...visit }) => (
           <CompactRow key={'cleared-' + visit.visitId} testID="cafe-task-cleared" size={size}>
             <View style={rowBody(size)}>
               <View style={rows.inline}>
@@ -217,9 +244,9 @@ export function CafeTasks({ board, view, openStation }: {
                   {/* Der Name von damals: Der Tisch kann inzwischen anders heißen oder fehlen. */}
                   {placeName({ id: visit.tableId, label: visit.tableLabel })}
                 </Txt>
-                {serviceFilter ? <ClearActivity confirmation={visit} size={size} /> : null}
+                {serviceFilter || takeaway ? <ClearActivity confirmation={visit} size={size} takeaway={takeaway} /> : null}
               </View>
-              {visit.served.map((entry, index) => (
+              {takeaway ? null : visit.served.map((entry, index) => (
                 <Txt key={index} variant="caption" tone="secondary" tabular style={microOf(size)}>
                   {stationName[entry.station]} · Serviert von {entry.name} · {timeOf(entry)}
                 </Txt>

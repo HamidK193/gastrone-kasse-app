@@ -1,4 +1,5 @@
-import type { PilotItem, PilotProfile } from '../shift/pilot';
+import type { PilotItem, PilotModifier, PilotProfile } from '../shift/pilot';
+import type { TaxKind } from '../shift/tax';
 
 // Einstellungen des Betriebs (Tische, Mitarbeiter, Logo, Kategorien) stehen in `settings.ts`.
 export type StockUnit = 'g' | 'ml' | 'Stück';
@@ -53,19 +54,28 @@ export type StockAction =
   | { kind: 'sortIntoFolders'; folders: { name: string; ids: string[] }[] };
 export type StockCommand = { key: string; version: number; action: StockAction };
 
-/** Neuer Artikel: Die Kennung vergibt der Server, Station und Steuersatz kommen aus der Warengruppe. */
+type OptionInput = Omit<PilotModifier['options'][number], 'noMilk'> & {
+  /** Fehlt die Angabe, bleibt die gespeicherte. So löscht ein älteres Gerät nichts, was es nicht kennt. */
+  noMilk?: boolean;
+};
+/** Angaben zu einem Artikel. Fehlt `tax`, bleibt die gespeicherte Steuerart, `null` stellt auf die der Kategorie zurück. */
+type ArticleInput = Omit<PilotItem, 'id' | 'tax' | 'modifierGroups'> & {
+  modifierGroups: (Omit<PilotModifier, 'options'> & { options: OptionInput[] })[];
+  tax?: TaxKind | null; available: boolean; photo?: string | null;
+};
+/** Neuer Artikel: Die Kennung vergibt der Server, die Station kommt aus der Warengruppe, die Steuerart ohne `tax` ebenso. */
 export type NewArticleCommand = {
   key: string;
   revision: number;
   reason: string;
-  article: Omit<PilotItem, 'id'> & { available: boolean; photo?: string | null };
+  article: ArticleInput;
 };
 /** Fehlt `gtins`, bleiben die gespeicherten Barcodes erhalten. Nur eine leere Liste löscht sie. */
 export type ArticleCommand = {
   key: string;
   revision: number;
   reason: string;
-  article: PilotItem & { available: boolean; photo?: string | null };
+  article: ArticleInput & { id: string };
 };
 /** Zuordnung eines Artikelnamens aus der bisherigen Kasse zu Obergruppe und Warengruppe. */
 export type ImportGroup = { name: string; group: 'food' | 'drinks' | 'other'; groupName: string };

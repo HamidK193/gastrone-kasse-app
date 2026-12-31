@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View } from 'react-native';
 import { look } from './cafe-layout';
 import type { Board, Control } from '../../../../packages/shift/live';
+import { openTakeaways } from '../../../../packages/shift/takeaway';
 import { planOf, type CafeConnection, type ManageAction, type ManageCommand, type ManageResult } from './cafe-protocol';
 import { SharedFrame, type Done, type ShiftView } from './shared-frame';
 import { ActiveStations, OpenBookings } from './cafe-bookings';
@@ -29,6 +30,9 @@ export function ShiftControls({ view, board, control, connection, pending, setPe
   const [result, setResult] = useState<ManageResult>();
   const counter = planOf(board) === 'kasse';
   const active = board.tables.filter(t => t.status !== 'free').length;
+  const orders = openTakeaways(board.tables).length;
+  const count = (value: number, one: string, many: string) => value ? `${value} ${value === 1 ? one : many}` : '';
+  const busy = [count(active - orders, 'Tisch', 'Tische'), count(orders, 'Mitnahme', 'Mitnahmen')].filter(Boolean).join(' und ');
   const online = view.state.status === 'online';
   const disabled = !online || managing || !!pending;
   const time = /^(0[5-9]|1\d|2[0-3]):[0-5]\d$/;
@@ -90,7 +94,7 @@ export function ShiftControls({ view, board, control, connection, pending, setPe
           <Txt variant="title">{date}</Txt>
           <StatusBadge label={control.open ? 'Offen' : 'Geschlossen'} tone={control.open ? 'positive' : 'neutral'} />
         </View>
-        <Txt tone="secondary">{counter ? 'Geparkte Verkäufe bleiben nach dem Schichtende auf ihrem Gerät und lassen sich später fortsetzen.' : active ? `${active === 1 ? '1 Tisch' : active + ' Tische'} noch in Arbeit. Vor dem Abschluss alle Tische freigeben.` : 'Alle Tische sind frei.'}</Txt>
+        <Txt tone="secondary">{counter ? 'Geparkte Verkäufe bleiben nach dem Schichtende auf ihrem Gerät und lassen sich später fortsetzen.' : active ? `${busy} noch in Arbeit. Vor dem Abschluss alle ${orders ? 'Bestellungen beenden' : 'Tische freigeben'}.` : 'Alle Tische sind frei.'}</Txt>
         {control.open ? confirm === control.version && !active ? (
           <>
             <Txt weight="semibold">{view.cafe?.demoMenu ? 'Schicht in der Demo beenden?' : 'Schicht auf allen Geräten beenden?'}</Txt>

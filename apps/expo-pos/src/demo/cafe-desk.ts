@@ -219,7 +219,7 @@ export class TableDesk {
       const price = known[lineKey(line)] ?? cents;
       if (price !== undefined) prices[lineKey(line)] = price;
     }
-    const visits = new Set(board.tables.flatMap(row => [`tisch-${row.id}`, row.visitId ?? '']));
+    const visits = new Set([...board.tables.flatMap(row => [`tisch-${row.id}`, row.visitId ?? '']), this.client.getTakeaway()?.visitId ?? '']);
     const seen = Object.fromEntries(Object.entries({ ...this.seen, [scope]: prices })
       .filter(([key, value]) => visits.has(key.split('/')[0]) && Object.keys(value).length));
     if (JSON.stringify(seen) === JSON.stringify(this.seen)) return;

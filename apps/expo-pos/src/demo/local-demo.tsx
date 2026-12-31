@@ -2,6 +2,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { View } from 'react-native';
 import { ShiftClient, type Board } from '../../../../packages/shift/live';
 import { allPartiesFinished, canCheckoutParty, tableParties } from '../../../../packages/shift/parties';
+import { roomTables } from '../../../../packages/shift/takeaway';
 import { AppVersion } from './app-update';
 import { ReceiptSummary, useCheckout } from './cafe-checkout';
 import { CafeEntry, look } from './cafe-layout';
@@ -10,6 +11,7 @@ import { ShiftControls } from './cafe-controls';
 import { Counter, useSales } from './cafe-counter';
 import type { ManageCommand } from './cafe-protocol';
 import { SaleNotice } from './cafe-sale-pay';
+import { readyTakeaways } from './cafe-takeaway';
 import { CafeTasks } from './cafe-tasks';
 import { Button, Card, Icon, Sheet, Tile, Txt, color, useLayoutMetrics, type TabBarItem } from './design/index';
 import { StationView } from './cafe-station';
@@ -73,6 +75,7 @@ function DemoMenu({ plan, close, restart, exit, shift, guide, children }: Props 
 const serviceGuide = [
   'Öffne einen Tisch und bestelle zum Beispiel aus dem Ordner „Kaffee“ einen Cappuccino mit Hafermilch und unter „Essen / Küche“ eine Garten-Bowl.',
   'Melde die Bons unter „Bar“ und „Küche“ fertig. Markiere sie unter „Service“ als serviert. Dann kannst du kassieren, abräumen und den Tisch wieder freigeben.',
+  'Mit „Mitnehmen“ bestellst du ohne Tisch und kassierst gleich danach. „Abgeholt“ beendet die Bestellung.',
 ];
 const counterGuide = [
   'Öffne den Ordner „Kaffee“ und tippe einen Espresso an. Wähle „Hier“ oder „Mitnehmen“ und dann „Bar“ oder „Karte“. Am Handy beginnst du mit „Kassieren“.',
@@ -85,7 +88,7 @@ function ServiceBills({ board, sales }: { board: Board; sales: ExampleSale[] }) 
       {sales.length ? <Txt variant="title">Bisherige Testbelege</Txt> : null}
       {sales.map(sale => (
         <Card key={sale.receipt.number} style={look.stack}>
-          <Txt variant="headline">Tisch {sale.tableId} · {sale.groupName} · {sale.method === 'bar' ? 'Bar' : 'Karte'} · {sale.serviceMode === 'inhouse' ? 'Im Haus' : 'Außer Haus'}</Txt>
+          <Txt variant="headline">{sale.takeaway ?? `Tisch ${sale.tableId} · ${sale.groupName}`} · {sale.method === 'bar' ? 'Bar' : 'Karte'} · {sale.serviceMode === 'inhouse' ? 'Im Haus' : 'Außer Haus'}</Txt>
           {sale.tickets.map(ticket => <TicketLines key={ticket.id} board={board} ticket={ticket} />)}
           <ReceiptSummary receipt={sale.receipt} />
         </Card>
@@ -111,10 +114,10 @@ function ServiceDemo({ restart, exit }: Props) {
   const { width } = useLayoutMetrics();
   const [tab, select] = useState<Tab | 'shift'>('tables');
   const { board } = state;
-  const payment = useCheckout(register, state.status === 'online', () => { client.dismiss(); client.refresh(); }, board);
+  const payment = useCheckout(register, state.status === 'online', () => { client.dismiss(); client.refresh(); }, board, client);
   if (!board?.control) return null;
   const control = board.control;
-  const serviceCount = board.tables.filter(t => t.status === 'cleaning' || t.tickets.some(b => b.status === 'ready')
+  const serviceCount = readyTakeaways(board).length + roomTables(board.tables).filter(t => t.status === 'cleaning' || t.tickets.some(b => b.status === 'ready')
     || (t.status === 'open' && (allPartiesFinished(t) || tableParties(t).some(p => canCheckoutParty(t, p.id))))).length;
   const items: TabBarItem<Tab>[] = [
     { key: 'tables', label: 'Tische', icon: 'tables' },

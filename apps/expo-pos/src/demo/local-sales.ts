@@ -1,12 +1,19 @@
 // Direktverkauf der Demo ohne Anmeldung. Belegbuch, Steuersätze und Antworten liegen nur im Arbeitsspeicher und folgen den Regeln
 // des Kassendienstes: gleicher Schlüssel, gleiche Antwort, und ein Storno ist ein eigener Gegenbeleg.
-import type { ReversalCommand, SaleCommand, SaleResult } from '../../../../packages/shift/live';
+import type { OrderOption, Product, ReversalCommand, SaleCommand, SaleResult } from '../../../../packages/shift/live';
 import { optionQuote } from '../../../../packages/shift/order-options';
+import { groupTax, ratesOn } from '../../../../packages/shift/tax';
 import { maxSaleQuantity, receiptNumber, SaleClient, validReason, type Receipt } from './cafe-sale';
+import { markOf, suggestedMarks } from './cafe-tax';
 import type { localRegister } from './local-register';
 
-/** Beispielsätze wie am Teststandort: Speisen 7 %, Getränke 19 %, hier und zum Mitnehmen. */
-const rates = { kueche: 700, bar: 1900 } as const;
+/** Milchgetränke der Beispielkarte. Mit Hafermilch gilt wie am Standort der Satz für Getränke. */
+const milkDrinks = ['latte-macchiato'];
+function taxKind({ id, station, modifierGroups = [] }: Product, options: OrderOption[] = []) {
+  const without = suggestedMarks({ modifierGroups });
+  return milkDrinks.includes(id) && !options.some(({ groupId, optionId }) => without.includes(markOf({ id: groupId }, { id: optionId })))
+    ? 'milchgetraenk' : groupTax({ station: station === 'bar' ? 'Bar' : 'Küche' });
+}
 
 export function localSales(register: ReturnType<typeof localRegister>) {
   const { transport, now } = register;
@@ -29,7 +36,7 @@ export function localSales(register: ReturnType<typeof localRegister>) {
     return receipt;
   }
   function sale({ lines, serviceMode, method, tipCents, totalCents, catalogRevision }: SaleCommand): Receipt | string {
-    const { control, products, catalogGroups = [], catalogRevision: revision } = register.board();
+    const { control, products, catalogGroups = [], catalogRevision: revision, businessDate } = register.board();
     if (!control?.open) return 'Schicht geschlossen.';
     if (catalogRevision !== revision) return 'Das Sortiment wurde geändert. Bitte Artikel und Preise erneut prüfen.';
     const positions: Receipt['lines'] = [];
@@ -37,11 +44,13 @@ export function localSales(register: ReturnType<typeof localRegister>) {
       const product = products.find(({ id }) => id === productId);
       const quote = product && optionQuote(product, options);
       if (!product || !quote || !Number.isInteger(quantity) || quantity < 1 || quantity > maxSaleQuantity) return 'Bitte die Auswahl prüfen.';
+      const rates = ratesOn(taxKind(product, options), businessDate);
+      if (!rates) return 'Für diesen Tag ist kein Steuersatz hinterlegt.';
       positions.push({
         position: index + 1, articleRef: productId, name: product.name, superGroup: null,
         groupName: catalogGroups.find(({ id }) => id === product.groupId)?.name ?? 'Weitere', revenueGroup: product.station === 'bar' ? 'getraenke' : 'essen',
         labels: note ? [...quote.labels, note] : quote.labels, quantity, unitCents: quote.cents, discountCents: 0,
-        grossCents: quantity * quote.cents, taxRateBp: rates[product.station], serviceMode,
+        grossCents: quantity * quote.cents, taxRateBp: rates[serviceMode], serviceMode,
       });
     }
     const total = positions.reduce((sum, { grossCents }) => sum + grossCents, 0);

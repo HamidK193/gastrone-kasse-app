@@ -28,7 +28,7 @@ export function OpenBookings({ board }: { board: Board }) {
         {!rows.length ? <ListRow title="Keine offenen Buchungen" /> : null}
         {rows.map(({ table, tickets, cents }) => (
           <ListRow key={table.id} title={placeName(table)} value={amount(cents)}
-            subtitle={`${table.room} · ${tickets.length === 1 ? '1 Bon' : tickets.length + ' Bons'}`}
+            subtitle={[!table.takeaway && table.room, tickets.length === 1 ? '1 Bon' : tickets.length + ' Bons'].filter(Boolean).join(' · ')}
             onPress={() => select(table.visitId)} />
         ))}
         {rows.length ? <ListRow title="Gesamt" value={amount(total)} /> : null}
@@ -37,7 +37,7 @@ export function OpenBookings({ board }: { board: Board }) {
         <Sheet visible onClose={() => select(null)} title={placeName(selected.table)} description={`Bestellwert · ${amount(selected.cents)}`}>
           {selected.tickets.map(ticket => (
             <ListGroup key={ticket.id} title={[
-              board.tableParties && partyLabel(selected.table, ticket.partyId ?? selected.table.visitId!),
+              board.tableParties && !selected.table.takeaway && partyLabel(selected.table, ticket.partyId ?? selected.table.visitId!),
               stationName[ticket.station], status[ticket.status], timeOf(ticket),
             ].filter(Boolean).join(' · ')}>
               {openLines(ticket.lines).map(line => {

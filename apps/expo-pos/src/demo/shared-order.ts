@@ -1,7 +1,7 @@
 import type { Board, Line, Product, SharedTable, Station, TestReceipt, Ticket, TicketLine } from '../../../../packages/shift/live';
 import { lineKey, lineName, lineOptions, linePrice } from '../../../../packages/shift/order-options';
 import {
-  allPartiesFinished, canCheckoutParty, openItems, partPaid, partyFinished, partyTickets, tableParties, unpaid,
+  allPartiesFinished, billable, canCheckoutParty, openItems, partPaid, partyFinished, partyTickets, tableParties, unpaid, type OpenItem,
 } from '../../../../packages/shift/parties';
 import { placeName } from './place';
 
@@ -77,15 +77,15 @@ export const openFor = (lines: TicketLine[], products: Product[]) => totalFor(op
 /** Schon bezahlter Betrag aus Teilzahlungen, ohne Trinkgeld. */
 export const paidFor = (receipts: TestReceipt[] = []) => receipts.reduce((sum, receipt) => sum + receipt.totalCents, 0);
 
-/** Die Gruppe lässt sich abschließend kassieren: Alle Bons sind serviert. Nach Teilzahlungen geht es um den Rest. */
+/** Die Gruppe lässt sich abschließend kassieren: Alle Bons sind serviert, zum Mitnehmen auch vorher. Nach Teilzahlungen geht es um den Rest. */
 export function payable(table: SharedTable, partyId: string) {
   return canCheckoutParty(table, partyId) || (partPaid(table, partyId) && openItems(table, partyId).length > 0
-    && partyTickets(table, partyId).every(ticket => ticket.status === 'served'));
+    && partyTickets(table, partyId).every(ticket => billable(table, ticket)));
 }
 
 /**
  * Einzelne Stücke lassen sich kassieren und danach bliebe etwas offen. Nach der ersten Teilzahlung gilt das bis zum letzten Stück.
- * Bons in Arbeit zählen als offen, wählbar sind sie erst nach dem Servieren.
+ * Bons in Arbeit zählen als offen, wählbar sind sie am Tisch erst nach dem Servieren.
  */
 export function splittable(table: SharedTable, board: Board, partyId = table.visitId) {
   if (!board.splitPayment || !partyId || !openItems(table, partyId).length) return false;
@@ -93,23 +93,27 @@ export function splittable(table: SharedTable, board: Board, partyId = table.vis
   return open > 1 || partPaid(table, partyId);
 }
 
+/** Dieselbe Position mit derselben offenen Menge zum selben Preis. */
+export const itemStamp = ({ ticketId, lineIndex, quantity, line }: OpenItem, board: Board) =>
+  JSON.stringify([ticketId, lineIndex, quantity, line.productId, linePrice(line, board.products)]);
+
 export function checkoutRequired(board?: Board) {
   return !!(board?.requiresCheckout || board?.testCheckout);
 }
 
-// A station filter never limits a bill. Physical cleanup always concerns the entire visit.
+// A station filter never limits a bill. Physical cleanup always concerns the entire visit. A takeaway has none, it ends with „Abgeholt“.
 export function settlement(table: SharedTable, board?: Board, confirmed?: TestReceipt, partyId?: string) {
   if (board?.tableParties && table.status === 'open') {
     const parties = tableParties(table);
     const current = parties.find(p => p.id === partyId);
     const receipt = current?.testReceipt ?? confirmed;
     const due = !!current && !receipt && payable(table, current.id);
-    return { receipt, due, canClear: allPartiesFinished(table) && table.tickets.every(t => t.status === 'served') };
+    return { receipt, due, canClear: !table.takeaway && allPartiesFinished(table) && table.tickets.every(t => t.status === 'served') };
   }
   const receipt = table.testReceipt ?? confirmed;
-  const served = table.status === 'open' && table.tickets.every(t => t.status === 'served');
+  const ready = table.status === 'open' && table.tickets.every(ticket => billable(table, ticket));
   const required = checkoutRequired(board) && table.tickets.length > 0;
-  return { receipt, due: served && required && !receipt, canClear: served && (!required || !!receipt) };
+  return { receipt, due: ready && required && !receipt, canClear: !table.takeaway && ready && (!required || !!receipt) };
 }
 
 export function canClear(table: SharedTable, draft: Line[], board?: Board, confirmed?: TestReceipt) {

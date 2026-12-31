@@ -2,11 +2,14 @@ import type { Action, Board, Line, Reply, Request, Role, SharedTable, Snapshot }
 import { shiftTransport, type Transport } from './transport';
 import { lineKey } from './order-options';
 import { partyFinished, selectedParty } from './parties';
+import { takeawayDesk } from './takeaway';
 export type * from './types';
 
 /** Ein Entwurf gehört zu Besuch und Gruppe. `table` nennt nur den Ort und folgt dem Besuch, wenn er umzieht. */
 type Draft = { visit: string; table: number; partyId?: string; lines: Line[] };
-type Local = { token: string; drafts: Draft[]; pending?: Request; pendingVisit?: string | null };
+/** Neue Bestellung zum Mitnehmen. Der Server kennt sie erst nach dem Senden, die Kennung ihres Besuchs steht schon beim Beginn fest. */
+type Order = { visit: string; lines: Line[]; name?: string };
+type Local = { token: string; drafts: Draft[]; takeaway?: Order; pending?: Request; pendingVisit?: string | null };
 const initial = (): Snapshot => ({
   board: null, status: 'connecting', actor: '', lastSync: null, message: '', error: false,
 });
@@ -14,6 +17,12 @@ const missingStorage = 'Der Tab kann die Arbeitskopie nicht sichern. Bitte den B
 const reconnect = 'Verbindung unterbrochen. Der letzte bestätigte Stand bleibt sichtbar.';
 const unknown = 'Bestätigung ausstehend. Die Kasse prüft denselben Vorgang erneut.';
 const draftParty = (draft: Draft) => draft.partyId ?? draft.visit;
+/** Wo ein übrig gebliebener Entwurf lag. Den Platz einer beendeten Mitnahme kann längst die nächste haben. */
+const placeOf = (draft: Draft, board: Board) => draft.table >= takeawayDesk ? 'Mitnehmen'
+  : board.tables.find(table => table.id === draft.table)?.label ?? 'Tisch ' + draft.table;
+
+/** Kennung eines Besuchs, wie sie der Server schreibt und verlangt. `io.id()` liefert dieselben 32 Zeichen ohne Striche. */
+const visitKey = (id: string) => id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 
 export class ShiftClient {
   private role: Role;
@@ -25,6 +34,8 @@ export class ShiftClient {
   private sending = false;
   private generation = 0;
   private notified = new Set<string>();
+  /** Bestätigte Mitnahme, bis der neue Stand sie zeigt. */
+  private arriving?: Order;
   private timer?: ReturnType<typeof setInterval>;
   private storageKey: string;
 
@@ -107,7 +118,46 @@ export class ShiftClient {
       this.update({ status: 'offline', message: missingStorage, error: true });
     }
   }
+  private order() {
+    return this.local?.takeaway ?? this.arriving;
+  }
+  /**
+   * Die neue Bestellung zum Mitnehmen als Tisch, von dem noch kein anderes Gerät weiß. `getDraft`, `setDraft` und `send` nehmen sie wie
+   * jeden Tisch. Nach der Bestätigung gibt es sie nicht mehr: Die Bestellung steht dann mit derselben Besuchskennung in `board.tables`.
+   */
+  getTakeaway(): SharedTable | undefined {
+    const order = this.order();
+    return order && {
+      id: takeawayDesk, label: 'Mitnehmen', room: 'Mitnehmen', seats: 0, version: 0, guests: 0, status: 'open', since: null,
+      visitId: order.visit, tickets: [], takeaway: { number: 0, ...(order.name ? { name: order.name } : {}) },
+    };
+  }
+  /** Weiter mit dem Entwurf, der noch daliegt, sonst mit einem leeren. Gesichert wird er mit dem ersten Artikel. */
+  startTakeaway(): SharedTable | undefined {
+    const local = this.local;
+    if (!local) return undefined;
+    if (!local.takeaway?.lines.length) this.local = { ...local, takeaway: { visit: visitKey(this.io.id()), lines: [] } };
+    return this.getTakeaway();
+  }
+  /** Name für die Abholung. */
+  nameTakeaway(table: SharedTable, name: string) {
+    this.editTakeaway(table, { name });
+  }
+  private editTakeaway(table: SharedTable, change: Partial<Omit<Order, 'visit'>>) {
+    const local = this.local, order = local?.takeaway;
+    if (!local || local.pending || !order || order.visit !== table.visitId || (this.role !== 'service' && !this.value.board?.teamOperations)) return;
+    try {
+      this.persist({ ...local, takeaway: { ...order, ...change } });
+      this.update({});
+    } catch {
+      this.update({ status: 'offline', message: missingStorage, error: true });
+    }
+  }
   getDraft(table: SharedTable, partyId?: string) {
+    if (table.id === takeawayDesk) {
+      const order = this.order();
+      return order?.visit === table.visitId ? order.lines : [];
+    }
     const party = selectedParty(table, partyId);
     if (!party) return [];
     return this.local?.drafts.find(d => d.visit === table.visitId && draftParty(d) === party.id)?.lines ?? [];
@@ -120,6 +170,7 @@ export class ShiftClient {
     return next;
   }
   setDraft(table: SharedTable, lines: Line[], partyId?: string) {
+    if (table.id === takeawayDesk) return this.editTakeaway(table, { lines: lines.map(line => ({ ...line })) });
     const party = selectedParty(table, partyId);
     if (!this.local || this.local.pending || table.status !== 'open' || !table.visitId ||
         !party || partyFinished(party) || (this.role !== 'service' && !this.value.board?.teamOperations)) return;
@@ -160,7 +211,8 @@ export class ShiftClient {
   send = async (table: SharedTable, action: Action): Promise<boolean> => {
     const local = this.local;
     if (!this.running || !local || local.pending || this.value.status !== 'online') return false;
-    const latest = this.value.board?.tables.find(row => row.id === table.id);
+    // Eine neue Mitnahme kennt der Server noch nicht. Für sie gilt der Entwurf auf diesem Gerät.
+    const latest = table.id === takeawayDesk ? this.getTakeaway() : this.value.board?.tables.find(row => row.id === table.id);
     if (!latest || latest.visitId !== table.visitId || latest.version !== table.version) {
       this.update({ error: true, message: (table.label ?? 'Tisch ' + table.id) + ' hat sich geändert. Bitte den aktuellen Stand prüfen.' });
       return false;
@@ -180,14 +232,19 @@ export class ShiftClient {
     return this.sync(pending);
   };
 
-  /** Entwürfe an den neuen Tisch ihres Besuchs schreiben. Misslingt das Sichern, bleiben sie trotzdem beim Besuch. */
+  /**
+   * Entwürfe an den neuen Tisch ihres Besuchs schreiben. Steht die Mitnahme schon am Server, ist ihr Entwurf erledigt und lässt sich nie
+   * ein zweites Mal senden. Misslingt das Sichern, gilt beides trotzdem.
+   */
   private follow(board: Board) {
-    const local = this.local!;
+    const { takeaway, ...kept } = this.local!;
+    const known = !!takeaway && board.tables.some(row => row.visitId === takeaway.visit);
+    const local: Local = known ? kept : this.local!;
     const drafts = local.drafts.map(draft => {
       const table = board.tables.find(row => row.visitId === draft.visit);
       return table && table.id !== draft.table ? { ...draft, table: table.id } : draft;
     });
-    if (drafts.every((draft, index) => draft === local.drafts[index])) return;
+    if (!known && drafts.every((draft, index) => draft === local.drafts[index])) return;
     try {
       this.persist({ ...local, drafts });
     } catch {
@@ -218,10 +275,18 @@ export class ShiftClient {
           ? current.drafts.filter(d => d.visit !== current.pendingVisit ||
             draftParty(d) !== (sent.partyId ?? current.pendingVisit) || JSON.stringify(d.lines) !== JSON.stringify(sent.lines))
           : current.drafts;
-        this.persist({ token: current.token, drafts });
+        const { takeaway } = current;
+        const ordered = takeaway && result?.ok && request.action.kind === 'takeaway' && request.action.visitId === takeaway.visit;
+        // Bis der neue Stand gilt, zeigt die Ansicht sie weiter.
+        this.arriving = ordered ? takeaway : undefined;
+        this.persist({ token: current.token, drafts, ...(takeaway && !ordered ? { takeaway } : {}) });
         if (this.io.flush) {
           try { await this.io.flush(); }
-          catch (error) { this.persist(current); throw error; }
+          catch (error) {
+            this.arriving = undefined;
+            this.persist(current);
+            throw error;
+          }
           if (this.generation !== id || !this.running) return false;
         }
       }
@@ -230,8 +295,9 @@ export class ShiftClient {
       if (stale) this.notified.add(draftParty(stale));
       const feedback = result ? { error: !result.ok, message: result.message }
         : this.value.status !== 'online' ? { error: false, message: '' } : {};
+      this.arriving = undefined;
       this.update({ status: 'online', board, actor, lastSync: new Date().toISOString(), ...feedback,
-        ...(stale ? { message: (board.tables.find(t => t.id === stale.table)?.label ?? 'Tisch ' + stale.table) + ' · Besuch oder Gruppe beendet. Bitte Entwurf prüfen.', error: true } : {}) });
+        ...(stale ? { message: placeOf(stale, board) + ' · Besuch oder Gruppe beendet. Bitte Entwurf prüfen.', error: true } : {}) });
       return result?.ok === true;
     } catch {
       if (this.generation === id && this.running) this.update({

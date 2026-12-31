@@ -8,8 +8,11 @@ import {
 } from './cafe-menu';
 import type { MenuClient, MenuSnapshot } from './cafe-menu-client';
 import { spoken, Unconfirmed } from './cafe-menu-list';
+import { sheetSettled } from './cafe-fresh';
 import { decide, scanHint } from './cafe-scan';
 import { useScan } from './cafe-scan-view';
+import { knowsTax } from './cafe-tax';
+import { MilkNote, TaxRow } from './cafe-tax-view';
 import { photoUrl } from './cafe-transport';
 import { Bar } from './cafe-way-view';
 import { Banner, Checkbox, Field, haptic, IconButton, ListGroup, ListRow, Sheet, Txt, formatCents, space } from './design/index';
@@ -79,8 +82,11 @@ function Barcodes({ editing, problem, disabled, change }: { editing: Editing; pr
   );
 }
 
+/** Blatt über der Maske. */
+export type ArticleSheet = 'group' | 'tax';
+
 /** Maske für einen vorhandenen oder neuen Artikel. Speichern und Hinweis stehen in `SaveBar`. */
-export function ArticleForm({ client, snapshot, online, retry, choose }: Props & { choose: () => void }) {
+export function ArticleForm({ client, snapshot, online, retry, choose }: Props & { choose: (sheet: ArticleSheet) => void }) {
   const { editing, menu, pending, saving, photo } = snapshot;
   const { item, draft, error } = editing;
   const locked = saving || !!pending;
@@ -89,7 +95,10 @@ export function ArticleForm({ client, snapshot, online, retry, choose }: Props &
   const change = (patch: Partial<typeof draft>) => client.change(patch);
   // Bei einem neuen Artikel ist noch nichts falsch, nur weil es leer ist. Was fehlt, steht neben „Speichern“.
   const at = (field: DraftField) => error?.field === field ? error.message : item || (field === 'price' && draft.price) ? problems[field] : undefined;
-  const groupError = at('groupId');
+  const groupError = at('groupId') ?? at('tax');
+  const taxed = !!menu && knowsTax(menu);
+  // Der zweite Tipp eines Doppeltipps im Blatt trifft hier die Zeile darunter.
+  const open = (sheet: ArticleSheet) => { if (sheetSettled()) choose(sheet); };
   const changes = changesOf(editing);
   const loadPhoto = () => { if (item) void client.loadPhoto(item.id); };
   // Die Adresse mit der Kennung zeigt nach einem Tausch nie das alte Foto. Lädt sie nicht, kommt das Foto wie bei älteren Kassendiensten.
@@ -116,9 +125,11 @@ export function ArticleForm({ client, snapshot, online, retry, choose }: Props &
       <View style={styles.close}>
         <ListGroup>
           <ListRow dense title="Warengruppe" value={menu?.profile.groups.find(({ id }) => id === draft.groupId)?.name ?? 'Auswählen'} disabled={locked}
-            onPress={choose} />
+            onPress={() => open('group')} />
+          {taxed ? <TaxRow snapshot={snapshot} disabled={locked} open={() => open('tax')} /> : null}
         </ListGroup>
         {groupError ? <Txt variant="callout" tone="critical" accessibilityRole="alert">{groupError}</Txt> : null}
+        {taxed ? <MilkNote client={client} snapshot={snapshot} disabled={locked} /> : null}
       </View>
       <Field label="Beschreibung" value={draft.detail} maxLength={200} multiline disabled={locked} error={at('detail')} inputStyle={styles.detail}
         onChangeText={detail => change({ detail: detail.replace(/\s*\n\s*/g, ' ') })} />

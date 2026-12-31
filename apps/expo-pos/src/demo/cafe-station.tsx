@@ -2,16 +2,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { Board, SharedTable, Station, Ticket, TicketLine } from '../../../../packages/shift/live';
 import { lineKey, lineName } from '../../../../packages/shift/order-options';
-import { Button, Card, EmptyState, Txt, color, radius, space, useLayoutMetrics } from './design/index';
+import { isTakeawayLabel } from '../../../../packages/shift/takeaway';
+import { Button, Card, EmptyState, Icon, Txt, color, radius, space, useLayoutMetrics } from './design/index';
 import { gridColumns, stationCard, stationColumns, stationText, stationUndo, tabletWidth, type StationSize } from './cafe-density';
 import { CafeGrid, look } from './cafe-layout';
 import { vibrate } from './cafe-ready';
 import { ActionButton, CompactRow, rows } from './cafe-rows';
 import { useSizeControl } from './cafe-size-control';
 import { cancellations, cardHeight, choices, groupedLines, guestGroup, packed, stillRelevant, type Cancellation } from './cafe-station-model';
+import { TakeawayMark } from './cafe-takeaway-view';
 import { boardTime, ticketMinutes } from './cafe-wait';
 import { useAwake } from './keep-awake';
-import { placeName } from './place';
+import { calledName } from './place';
 import { SharedFrame, type ShiftView } from './shared-frame';
 import { articleSummary, stationName, stationTickets, timeOf } from './shared-order';
 import { waitText } from './wait-text';
@@ -125,6 +127,18 @@ function Lines({ lines, board, size, quiet = color.inkSecondary }: { lines: Tick
   );
 }
 
+/** „Mitnehmen“ klein vor Nummer und Name: Die ruft die Station aus, und in einer schmalen Karte bräche das lange Wort sonst mitten im Wort um. */
+function Place({ name, takeaway, size, header = false }: { name: string; takeaway: boolean; size: StationSize; header?: boolean }) {
+  const [word, ...called] = name.split(' ');
+  const text = (
+    <Txt variant={stationText.place} rounded tabular accessibilityRole={header ? 'header' : undefined} style={[size.place, takeaway ? styles.called : null]}>
+      {takeaway ? <Txt variant={stationText.choice} weight="semibold" style={size.choice}>{word + ' '}</Txt> : null}
+      {takeaway ? called.join(' ') : name}
+    </Txt>
+  );
+  return takeaway ? <View style={styles.takeaway}><TakeawayMark height={size.place.lineHeight} />{text}</View> : text;
+}
+
 function Bon({ table, ticket, board, view, now, size, position, report }: Row & {
   board: Board; view: ShiftView; now: number; size: StationSize; position: string; report: (id: string) => void;
 }) {
@@ -133,7 +147,7 @@ function Bon({ table, ticket, board, view, now, size, position, report }: Row & 
   const minutes = ticketMinutes(ticket, now);
   const fresh = minutes === 0;
   const late = minutes !== undefined && minutes >= 10;
-  const place = placeName(table);
+  const place = calledName(table);
   const group = guestGroup(board, table, ticket);
   const quantity = ticket.lines.reduce((sum, line) => sum + line.quantity, 0);
   async function finish() {
@@ -147,7 +161,7 @@ function Bon({ table, ticket, board, view, now, size, position, report }: Row & 
     <Card padding="none" testID="cafe-station-ticket" style={[styles.card, { padding: size.padding }, late ? styles.late : null, fresh ? styles.fresh : null]}>
       <View style={styles.head}>
         <View style={look.flex}>
-          <Txt variant={stationText.place} rounded tabular accessibilityRole="header" style={size.place}>{place}</Txt>
+          <Place name={place} takeaway={!!table.takeaway} size={size} header />
           {group ? <Txt variant={stationText.choice} weight="semibold" style={size.choice}>{group}</Txt> : null}
         </View>
         {fresh ? <View style={styles.badge}><Txt variant={stationText.article} color={color.onAccent} style={size.article}>Neu</Txt></View>
@@ -170,7 +184,7 @@ function Cancelled({ row, board, size, position, confirm }: {
   const settled = useSettled(position);
   return (
     <Card padding="none" testID="cafe-station-cancelled" style={[styles.card, { padding: size.padding }, styles.cancelled]}>
-      <Txt variant={stationText.place} rounded tabular style={size.place}>{row.place}</Txt>
+      <Place name={row.place} takeaway={isTakeawayLabel(row.place)} size={size} />
       <Lines lines={row.lines} board={board} size={size} quiet={color.criticalText} />
       <Txt variant={stationText.choice} color={color.criticalText} style={size.choice}>Grund: {row.reason}</Txt>
       <ActionButton title="Gesehen" action={size.button} variant="secondary" fullWidth accessibilityLabel={`Gesehen, ${row.place}`}
@@ -179,7 +193,7 @@ function Cancelled({ row, board, size, position, confirm }: {
   );
 }
 
-const fullPlace = (board: Board, { table, ticket }: Row) => [placeName(table), guestGroup(board, table, ticket)].filter(Boolean).join(', ');
+const fullPlace = (board: Board, { table, ticket }: Row) => [calledName(table), guestGroup(board, table, ticket)].filter(Boolean).join(', ');
 /** Alte Schichten ohne Namen kennen das Zurückholen nicht. */
 const canRecall = (board: Board, view: ShiftView) => !!(board.teamOperations || view.cafe?.demoMenu);
 
@@ -210,7 +224,10 @@ function Finished({ table, ticket, board, view, position }: Row & { board: Board
   return (
     <CompactRow testID="cafe-station-ready">
       <View style={[rows.body, styles.finished]}>
-        <Txt variant="headline" tabular>{fullPlace(board, { table, ticket })}</Txt>
+        <View style={styles.takeaway}>
+          {table.takeaway ? <Icon name="bag" size={18} color={color.accentText} strokeWidth={2.25} /> : null}
+          <Txt variant="headline" tabular style={styles.called}>{fullPlace(board, { table, ticket })}</Txt>
+        </View>
         <Txt variant="callout" tone="secondary" numberOfLines={2}>{articleSummary(ticket.lines, board.products)}</Txt>
         {readyBy ? <Txt variant="caption" tone="secondary" tabular>{readyBy.name}, {timeOf(readyBy)} Uhr</Txt> : null}
       </View>
@@ -277,7 +294,7 @@ export function StationView({ view, board, station, onBack }: { view: ShiftView;
       ) : null}
       {queued.length ? (
         <Columns count={count} gap={size.gap}
-          heights={queued.map(({ table, ticket }) => height({ place: placeName(table), group: guestGroup(board, table, ticket), lines: ticket.lines }))}
+          heights={queued.map(({ table, ticket }) => height({ place: calledName(table), group: guestGroup(board, table, ticket), lines: ticket.lines }))}
           card={(index, position) => {
             const { table, ticket } = queued[index];
             return (
@@ -320,6 +337,8 @@ const styles = StyleSheet.create({
   several: { backgroundColor: color.accentSoft },
   article: { flex: 1, minWidth: 0, gap: 2 },
   finished: { paddingVertical: space.xs },
+  takeaway: { flexDirection: 'row', alignItems: 'flex-start', gap: space.xs },
+  called: { flexShrink: 1 },
   recall: { paddingHorizontal: space.sm },
   foot: { gap: space.xs },
   reported: { flexDirection: 'row', alignItems: 'center', gap: space.sm },

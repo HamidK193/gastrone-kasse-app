@@ -1,6 +1,7 @@
 // Kassenabschluss und Kassenbuch (AUSBAU-22-12, Abschnitt 21): Regeln, Prüfungen und der Ablauf am Abend, ohne React und ohne Netz.
 // Worte, Reihenfolge und Grenzen wie im Kassen-Web (apps/owner-web/src/closing.ts). Geld nur in ganzen Cent.
 // Den erwarteten Bestand nennt erst die Prüfung einer Zählung. Vorher kennt ihn hier niemand.
+import { takeawayDesk } from '../../../../packages/shift/takeaway';
 import type { CashCommand, ClosingCheck, ClosingCommand, ClosingResult, ClosingState } from '../../../../packages/shift/types';
 
 export type CashEntry = ClosingState['entries'][number];
@@ -226,10 +227,11 @@ const tableStates: Record<ClosingState['openTables'][number]['status'], string> 
   free: 'frei', seated: 'besetzt', open: 'noch nicht bezahlt', cleaning: 'noch nicht abgeräumt',
 };
 /** Was den ersten offenen Tag noch hindert, und wohin ein Tipp führt. */
-export type Hindrance = { key: string; name: string; detail: string; table?: number; card?: true };
+export type Hindrance = { key: string; name: string; detail: string; table?: number; takeaway?: true; card?: true };
 /** `unconfirmed`: Auf diesem Gerät wartet noch eine Zahlung auf ihre Antwort. Sie könnte gleich noch in den Tag fallen. */
 export const hindrances = ({ openTables, openCard }: Pick<ClosingState, 'openTables' | 'openCard'>, unconfirmed = false): Hindrance[] => [
-  ...openTables.map(({ id, name, status }) => ({ key: 'tisch-' + id, name, detail: tableStates[status], table: id })),
+  ...openTables.map(({ id, name, status }) => ({ key: 'tisch-' + id, name, table: id,
+    ...(id >= takeawayDesk ? { detail: 'noch offen', takeaway: true as const } : { detail: tableStates[status] }) })),
   ...(openCard ? [{ key: 'karte', name: 'Kartenzahlung', detail: 'noch nicht geklärt', card: true } as const] : []),
   ...(unconfirmed ? [{ key: 'zahlung', name: 'Zahlung auf diesem Gerät', detail: 'noch nicht bestätigt' }] : []),
 ];

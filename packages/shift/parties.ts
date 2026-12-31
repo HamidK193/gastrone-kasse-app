@@ -30,11 +30,14 @@ export function selectedParty(table: SharedTable, partyId?: string) {
   return partyId === undefined && parties.length === 1 ? parties[0] : parties.find(party => party.id === partyId);
 }
 
+/** Am Tisch erst nach dem Servieren. Zum Mitnehmen wird oft schon beim Bestellen bezahlt. */
+export const billable = (table: SharedTable, ticket: Ticket) => !!table.takeaway || ticket.status === 'served';
+
 export function canCheckoutParty(table: SharedTable, partyId: string) {
   const party = selectedParty(table, partyId);
   if (table.status !== 'open' || !party || partyFinished(party)) return false;
   const tickets = partyTickets(table, party.id);
-  return !party.partReceipts?.length && tickets.length > 0 && tickets.every(ticket => ticket.status === 'served');
+  return !party.partReceipts?.length && tickets.length > 0 && tickets.every(ticket => billable(table, ticket));
 }
 
 /** Noch nicht kassierte Menge einer Bonzeile. */
@@ -44,11 +47,11 @@ export const unpaid = (line: TicketLine) => line.quantity - (line.paid ?? 0);
 export const partlyPaid = (ticket: Ticket) => ticket.lines.some(line => line.paid);
 
 export type OpenItem = CheckoutItem & { line: TicketLine };
-/** Offene Positionen, die sich jetzt kassieren lassen: servierte Bons mit unbezahlter Menge, in der Reihenfolge der Bons. */
+/** Offene Positionen, die sich jetzt kassieren lassen, in der Reihenfolge der Bons. */
 export function openItems(table: SharedTable, partyId: string): OpenItem[] {
   const party = selectedParty(table, partyId);
   if (table.status !== 'open' || !party || partyFinished(party)) return [];
-  return partyTickets(table, party.id).filter(ticket => ticket.status === 'served').flatMap(ticket =>
+  return partyTickets(table, party.id).filter(ticket => billable(table, ticket)).flatMap(ticket =>
     ticket.lines.flatMap((line, lineIndex) => unpaid(line) > 0
       ? [{ ticketId: ticket.id, lineIndex, quantity: unpaid(line), line }] : []));
 }
@@ -64,6 +67,7 @@ export function applyPartyAction(table: SharedTable, action: PartyAction, newId:
   if (table.status !== 'open' || !table.visitId || allPartiesFinished(table)) {
     throw new PartyError('Bitte zuerst einen offenen Tisch wählen.');
   }
+  if (table.takeaway) throw new PartyError('Eine Bestellung zum Mitnehmen hat keine Gruppen und keine Gästezahl.');
   const parties = tableParties(table).map(party => ({ ...party }));
   const next = { ...table, parties, version: table.version + 1 };
   // Belege von vor der Aufteilung gehören ab jetzt der ursprünglichen Gruppe, nicht mehr dem Tisch.

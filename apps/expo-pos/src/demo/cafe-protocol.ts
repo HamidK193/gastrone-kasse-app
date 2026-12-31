@@ -43,7 +43,9 @@ export type ManageResult = { ok: boolean; message: string };
  * Sortiment mit pausierten Artikeln und solchen ohne Preis. `withPhoto`: Kennungen der Artikel mit Bild. `photoIds`: zu jedem davon die Kennung
  * für `GET /v1/bild/<Kennung>`, ein neues Foto hat eine neue. Ein älterer Kassendienst nennt sie nicht.
  */
-export type MenuState = { profile: PilotProfile; paused: PilotItem[]; withPhoto: string[]; photoIds?: Record<string, string> };
+export type MenuState = { profile: PilotProfile; paused: PilotItem[]; withPhoto: string[]; photoIds?: Record<string, string>;
+  /** Der Kassendienst kennt die Steuerart je Artikel (`tax`, `noMilk`), auch wenn noch kein Artikel eine eigene hat. */
+  itemTax?: true };
 export type MenuCommand = ArticleCommand | NewArticleCommand;
 /** Einstellungen des Betriebs, je ein Weg unter `/v1/verwaltung/`. Kassenzeiten laufen in der App über `manage`, das auch öffnet und beendet. */
 export type Settings = {

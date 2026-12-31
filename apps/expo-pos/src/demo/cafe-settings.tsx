@@ -2,7 +2,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { AppVersion, hasAppVersion } from './app-update';
-import { ArticleForm, GroupSheet, SaveBar } from './cafe-article';
+import { ArticleForm, GroupSheet, SaveBar, type ArticleSheet } from './cafe-article';
 import { ShiftControls, type ShiftTask } from './cafe-controls';
 import { sideWidth, toolRow } from './cafe-density';
 import { sheetSettled, useFreshView, useSettled } from './cafe-fresh';
@@ -18,6 +18,7 @@ import { ReceiptPage } from './cafe-receipt-view';
 import { IngredientSheet, RecipeForm } from './cafe-recipe-view';
 import { ShiftTimes, ShiftTimeSheet } from './cafe-shift-times';
 import { StockPage } from './cafe-stock-view';
+import { TaxSheet } from './cafe-tax-view';
 import { TablePlanPage } from './cafe-table-plan-view';
 import { detailsDraft } from './cafe-venue';
 import { VenuePage } from './cafe-venue-view';
@@ -88,8 +89,8 @@ export function Settings({ view, connection, start, busy, shift, close }: Props)
   useSyncExternalStore(ways.subscribe, ways.getSnapshot, ways.getSnapshot);
   /** „Kategorien“ steht eine Ebene unter dem Sortiment. */
   const [grouping, setGrouping] = useState(false);
-  /** „Warengruppe“ ist über der Artikelmaske offen. */
-  const [choosing, setChoosing] = useState(false);
+  /** „Warengruppe“ oder „Steuer“ ist über der Artikelmaske offen. */
+  const [choosing, setChoosing] = useState<ArticleSheet>();
   /** Reiter am Artikel. „Rezeptur“ gehört zum Lager und speichert für sich. */
   const [tab, setTab] = useState<ArticleTab>('infos');
   const [leaving, setLeaving] = useState<{ next: () => void }>();
@@ -254,7 +255,7 @@ export function Settings({ view, connection, start, busy, shift, close }: Props)
       <>
         {item ? <Segmented accessibilityLabel="Ansicht des Artikels" options={articleTabs} value={tab} onChange={setTab} /> : null}
         {recipe ? <RecipeForm key={'rezeptur ' + name} client={ways.stock} productId={recipe.id} online={online} finish={page.finish} />
-          : <ArticleForm key={name} {...parts} retry={retry} choose={() => setChoosing(true)} />}
+          : <ArticleForm key={name} {...parts} retry={retry} choose={setChoosing} />}
       </>
     ) : undefined;
     const bar = recipe ? <WayBar client={ways.stock} online={online} finish={page.finish} /> : parts ? <SaveBar {...parts} save={() => void saveArticle()} /> : undefined;
@@ -280,7 +281,8 @@ export function Settings({ view, connection, start, busy, shift, close }: Props)
   return (
     <>
       {content()}
-      {section === 'menu' && choosing && editing ? <GroupSheet client={client} snapshot={{ ...snapshot, editing }} close={() => setChoosing(false)} /> : null}
+      {section === 'menu' && choosing === 'group' && editing ? <GroupSheet client={client} snapshot={{ ...snapshot, editing }} close={() => setChoosing(undefined)} /> : null}
+      {section === 'menu' && choosing === 'tax' && editing ? <TaxSheet client={client} snapshot={{ ...snapshot, editing }} close={() => setChoosing(undefined)} /> : null}
       {section === 'menu' && editing?.item && tab === 'recipe' && !leaving ? <IngredientSheet client={ways.stock} online={online} finish={page.finish} /> : null}
       {section === 'shift' && !leaving ? <ShiftTimeSheet venue={ways.venue} online={online} finish={page.finish} close={() => leave(() => {})} /> : null}
       {leaving ? (

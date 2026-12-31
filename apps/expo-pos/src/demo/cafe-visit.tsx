@@ -22,8 +22,8 @@ export function TicketActivity({ ticket, size }: { ticket: Ticket; size?: TaskSi
   );
 }
 
-export function ClearActivity({ confirmation, size }: { confirmation: TicketConfirmation; size?: TaskSize }) {
-  return <Txt variant="caption" tone="secondary" tabular style={microOf(size)}>Abgeräumt von {confirmation.name} · {timeOf(confirmation)}</Txt>;
+export function ClearActivity({ confirmation, size, takeaway = false }: { confirmation: TicketConfirmation; size?: TaskSize; takeaway?: boolean }) {
+  return <Txt variant="caption" tone="secondary" tabular style={microOf(size)}>{takeaway ? 'Ausgegeben' : 'Abgeräumt'} von {confirmation.name} · {timeOf(confirmation)}</Txt>;
 }
 
 type Target = { version: number; ticket?: Ticket; lineIndex?: number | null };
@@ -53,7 +53,7 @@ function endingOf({ table, view, orders, paid }: Visit) {
   };
 }
 
-/** Das Blatt „Bestellung korrigieren“ oder „Tisch schließen?“. */
+/** Das Blatt „Bestellung korrigieren“ oder „Tisch schließen?“, zum Mitnehmen „Bestellung schließen?“. */
 export function EndingSheet({ ending: { target, reason }, change, close, onClose, ...visit }: Visit & {
   ending: Ending; change: (ending: Ending) => void; close: () => void; onClose: () => void;
 }) {
@@ -64,6 +64,7 @@ export function EndingSheet({ ending: { target, reason }, change, close, onClose
   const cleanReason = reason.trim().normalize('NFC');
   const valid = /^[^\p{Cc}]{3,100}$/u.test(cleanReason);
   const ticket = target?.ticket;
+  const subject = table.takeaway ? 'Bestellung' : 'Tisch';
   const barred = !!ticket && (target.lineIndex === undefined ? partlyPaid(ticket) : target.lineIndex !== null && !!ticket.lines[target.lineIndex]?.paid);
   const locked = target.lineIndex === null || stale || disabled || !valid || barred ||
     (ticket ? !canCancel || !orders.some(t => t.id === ticket.id) : !empty || hasDraft());
@@ -82,7 +83,7 @@ export function EndingSheet({ ending: { target, reason }, change, close, onClose
     }
   };
   return (
-    <Sheet visible title={ticket ? 'Bestellung korrigieren' : 'Tisch schließen?'}
+    <Sheet visible title={ticket ? 'Bestellung korrigieren' : `${subject} schließen?`}
       description={[placeName(table), ticket && stationName[ticket.station], view.cafe?.roleName].filter(Boolean).join(' · ')}
       onClose={close}
       footer={<>
@@ -90,7 +91,7 @@ export function EndingSheet({ ending: { target, reason }, change, close, onClose
           variant="danger" disabled={locked} onPress={submit} />
         <Button title="Abbrechen" variant="quiet" onPress={close} />
       </>}>
-      {stale ? <Banner tone="attention">Tisch geändert. Bitte schließen und neu prüfen.</Banner> : (
+      {stale ? <Banner tone="attention">{`${subject} geändert. Bitte schließen und neu prüfen.`}</Banner> : (
         <>
           {ticket ? (
             <ListGroup title="Was soll storniert werden?">
@@ -105,7 +106,7 @@ export function EndingSheet({ ending: { target, reason }, change, close, onClose
             </ListGroup>
           ) : null}
           <Txt>{ticket ? 'Die gesamte ausgewählte Menge entfällt. Die Korrektur bleibt im Verlauf.'
-            : 'Der Besuch endet ohne Beleg. Der Grund bleibt im Verlauf.'}</Txt>
+            : `${table.takeaway ? 'Die Bestellung' : 'Der Besuch'} endet ohne Beleg. Der Grund bleibt im Verlauf.`}</Txt>
           <Field label="Grund" value={reason} onChangeText={next => change({ target, reason: next })} hint="3 bis 100 Zeichen"
             error={reason && !valid ? 'Bitte 3 bis 100 Zeichen ohne Zeilenumbruch eingeben.' : null} />
         </>
@@ -118,12 +119,13 @@ export function VisitEnd({ begin: open, clear, closeGroup, settled = () => true,
   const { board, table, hasDraft } = visit;
   const { cancellable, canCancel, disabled, empty } = endingOf(visit);
   const begin = (target: Target) => { if (settled()) open({ target, reason: '' }); };
+  const takeaway = !!table.takeaway;
   if (!board.teamOperations) return null;
   return (
     <>
       {table.corrections?.length ? (
         <Card padding="sm" style={{ gap: space.xs }}>
-          <Txt variant="callout" weight="semibold">Korrekturen am Tisch</Txt>
+          <Txt variant="callout" weight="semibold">{takeaway ? 'Korrekturen' : 'Korrekturen am Tisch'}</Txt>
           {table.corrections.map((row, i) => (
             <View key={row.ticketId + ':' + i}>
               <Txt variant="caption" weight="semibold" tabular>{stationName[row.station]} · {row.by.name} · {timeOf(row.by)} Uhr</Txt>
@@ -136,7 +138,7 @@ export function VisitEnd({ begin: open, clear, closeGroup, settled = () => true,
       {/* Mit einem Entwurf ginge das Schließen nicht. Der Kasten stört dann nur, zum Beispiel neben jeder ersten Bestellung. */}
       {clear || canCancel || closeGroup || (empty && !hasDraft()) ? (
         <Card padding="sm" style={{ gap: space.xs }}>
-          <Txt variant="callout" weight="semibold">Tisch abschließen</Txt>
+          {takeaway ? null : <Txt variant="callout" weight="semibold">Tisch abschließen</Txt>}
           {clear ? <Button title="Tisch abräumen" size="md" disabled={disabled} onPress={clear} /> : null}
           {closeGroup}
           {canCancel ? (
@@ -153,8 +155,8 @@ export function VisitEnd({ begin: open, clear, closeGroup, settled = () => true,
           ) : null}
           {empty && !clear ? (
             <>
-              {hasDraft() ? <Txt tone="secondary">Bitte vor dem Schließen alle Entwürfe am Tisch prüfen und entfernen.</Txt> : null}
-              <Button title="Tisch schließen" size="sm" variant="secondary" destructive disabled={disabled || hasDraft()}
+              {hasDraft() ? <Txt tone="secondary">{`Bitte vor dem Schließen alle Entwürfe ${takeaway ? '' : 'am Tisch '}prüfen und entfernen.`}</Txt> : null}
+              <Button title={takeaway ? 'Bestellung schließen' : 'Tisch schließen'} size="sm" variant="secondary" destructive disabled={disabled || hasDraft()}
                 onPress={() => begin({ version: table.version })} />
             </>
           ) : null}

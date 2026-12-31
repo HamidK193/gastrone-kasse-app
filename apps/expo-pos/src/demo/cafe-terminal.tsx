@@ -4,12 +4,14 @@ import { ShiftClient, type Station } from '../../../../packages/shift/live';
 import { AppVersion, PendingUpdate } from './app-update';
 import { AccessError, storage } from './cafe-transport';
 import { byName } from '../../../../packages/shift/sort';
+import { roomTables } from '../../../../packages/shift/takeaway';
 import { awaitsAnswer, configures, manages, needsPin, planOf, roleName, roles, selectable, workstation, type CafeConnection, type CafeProfile, type CafeRole } from './cafe-protocol';
 import { Avatar, Banner, Button, Card, EmptyState, Field, Icon, ListGroup, ListRow, PinPad, Screen, Stagger, Tile, Txt, color, space, type TabBarItem, useLayoutMetrics } from './design/index';
 import { SharedFrame, type ShiftView } from './shared-frame';
 import { Service } from './shared-shift';
 import { useReadyHint } from './cafe-ready';
 import { StationView } from './cafe-station';
+import { readyTakeaways } from './cafe-takeaway';
 import { CafeTasks } from './cafe-tasks';
 import { useCheckout } from './cafe-checkout';
 import { ShiftControls } from './cafe-controls';
@@ -234,7 +236,7 @@ function Workplace({ connection, onLeave }: { connection: CafeConnection; onLeav
   const tables = !shared && (!own || !!board?.teamOperations);
   const large = tab === 'station' ? own : tab === 'tasks' ? helping : undefined;
   const hint = useReadyHint(board, connection.name, counter || !tables || !!large);
-  const payment = useCheckout(connection, state.status === 'online' && !managing && !pending, client.refresh, state.board);
+  const payment = useCheckout(connection, state.status === 'online' && !managing && !pending, client.refresh, state.board, client);
   const selling = useSales(counter ? connection.sales : undefined, state.status === 'online', client.refresh);
   const serving = !!payment.pending || !!selling?.pending || !!till?.sending || managing || state.status === 'pending' || state.status === 'uncertain';
   const busy = serving || !!pending;
@@ -278,9 +280,10 @@ function Workplace({ connection, onLeave }: { connection: CafeConnection; onLeav
       accessibilityLabel: open ? `${stationName[own]}, ${open === 1 ? '1 Bon' : open + ' Bons'} offen` : undefined });
   }
   if (tables && !counter) {
-    const ready = board ? readyTickets(board.tables).length : 0;
+    const bons = board ? readyTickets(roomTables(board.tables)).length : 0, orders = board ? readyTakeaways(board).length : 0, ready = bons + orders;
     items.push({ key: 'tables', label: 'Tische', icon: 'tables', badge: ready || undefined,
-      accessibilityLabel: ready ? `Tische, ${ready === 1 ? '1 Bon' : ready + ' Bons'} servierbereit` : undefined });
+      accessibilityLabel: ready ? 'Tische, ' + [bons && `${bons === 1 ? '1 Bon' : bons + ' Bons'} servierbereit`,
+        orders && `${orders === 1 ? '1 Mitnahme' : orders + ' Mitnahmen'} fertig`].filter(Boolean).join(', ') : undefined });
   }
   if (!counter) items.push({ key: 'tasks', label: 'Aufgaben', icon: 'tasks' });
   if (manages(role) && !owner) items.push({ key: 'shift', label: 'Schicht', icon: 'clock' });

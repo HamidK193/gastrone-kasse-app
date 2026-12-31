@@ -16,11 +16,12 @@ export function vibrate() {
   }
 }
 
-/** „Küche fertig: Tisch 5, Tisch 7“, ab drei Tischen nur die Anzahl. */
+/** „Küche fertig: Tisch 5, Mitnehmen 3“, ab drei nur die Anzahl. */
 export function readyText(ready: { table: SharedTable; ticket: Ticket }[]) {
   const stations = (['kueche', 'bar'] as const).filter(station => ready.some(({ ticket }) => ticket.station === station));
   const places = [...new Set(ready.map(({ table }) => placeName(table)))];
-  return `${stations.map(station => stationName[station]).join(' und ')} fertig: ${places.length > 2 ? places.length + ' Tische' : places.join(', ')}`;
+  const many = ready.some(({ table }) => table.takeaway) ? ' Bestellungen' : ' Tische';
+  return `${stations.map(station => stationName[station]).join(' und ')} fertig: ${places.length > 2 ? places.length + many : places.join(', ')}`;
 }
 
 /** Hinweis, den keine eigene Aktion ausgelöst hat. Mit neuer `id` beginnt seine Zeit von vorn. */

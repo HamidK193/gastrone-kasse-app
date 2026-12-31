@@ -1,8 +1,14 @@
 // The private preview embeds one profile. No venue can be chosen by URL or browser storage.
+import type { TaxKind } from './tax';
+
 export type PilotTable = { id: number; label?: string; seats: number; area: 'Restaurant' | 'Terrasse' };
 export type PilotModifier = {
   id: string; name: string; required: boolean; min: number; max: number;
-  options: { id: string; name: string; priceCents: number }[];
+  options: {
+    id: string; name: string; priceCents: number;
+    /** Macht aus einem Milchgetränk ein gewöhnliches Getränk, etwa Haferdrink oder „Ohne Milch“. Zählt nur für die Steuer. */
+    noMilk?: true;
+  }[];
   /** Vorgewählte Option einer Pflichtauswahl. Fehlt sie, muss jemand bewusst wählen. */
   defaultOptionId?: string;
 };
@@ -11,12 +17,14 @@ export type PilotItem = {
   modifierGroups: PilotModifier[]; notePresets: string[];
   /** Barcodes wie eingegeben, verglichen wird mit `gtinKey`. Fehlt bei Artikeln ohne Code. */
   gtins?: string[];
+  /** Eigene Steuerart. Fehlt sie, gilt die der Kategorie. */
+  tax?: TaxKind;
 };
 export type PilotGroup = {
   id: string; name: string; station: 'Bar' | 'Küche';
-  /** Kategorie, deren Steuersätze gelten. Fehlt bei den mitgelieferten: Sie haben eigene Sätze unter ihrer Kennung. */
+  /** Kategorie, von der die Steuer beim Anlegen übernommen wurde. Die Steuerart selbst folgt aus `revenueGroup`. */
   taxGroup?: string;
-  /** Feste Umsatzgruppe. Fehlt sie, folgt sie aus Bar (Getränke) oder Küche (Essen). */
+  /** Feste Umsatzgruppe, zugleich die Steuerart (`groupTax`). Fehlt sie, folgt sie aus Bar (Getränke) oder Küche (Essen). */
   revenueGroup?: 'essen' | 'getraenke';
 };
 export type PilotProfile = {

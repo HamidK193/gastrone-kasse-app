@@ -60,6 +60,10 @@ export type TableParty = { id: string; guests: number; closed?: true;
 export type TestCheckoutResult =
   | { key: string; ok: true; receipt: TestReceipt }
   | { key: string; ok: false; message: string };
+/** Bestellung ohne Tisch. Die Nummer beginnt jeden Geschäftstag bei 1. */
+export type Takeaway = { number: number;
+  /** Für die Abholung, nur solange die Bestellung offen ist. Er steht weder im Verlauf noch am Beleg. */
+  name?: string };
 export type SharedTable = {
   id: number; label?: string; room: string; seats: number; version: number; guests: number;
   testReceipt?: TestReceipt;
@@ -67,6 +71,8 @@ export type SharedTable = {
   partReceipts?: TestReceipt[];
   parties?: TableParty[];
   corrections?: TicketCorrection[];
+  /** Gesetzt, solange hier eine Bestellung zum Mitnehmen offen ist. `label` heißt dann „Mitnehmen 3“. */
+  takeaway?: Takeaway;
   status: 'free' | 'seated' | 'open' | 'cleaning'; since: string | null; visitId: string | null; tickets: Ticket[];
 };
 export type PartyAction = { kind: 'splitParty'; partyId: string; guests: number }
@@ -80,7 +86,14 @@ export type Action = { kind: 'seat' | 'open'; guests: number } | { kind: 'take' 
   | { kind: 'cancelTicket'; ticketId: string; reason: string; lineIndex?: number }
   | { kind: 'cancelVisit'; reason: string }
   /** Besuch auf einen freien Tisch umsetzen. `toVersion` ist der gesehene Stand des Zieltischs. */
-  | { kind: 'moveTable'; toTableId: number; toVersion: number } | PartyAction;
+  | { kind: 'moveTable'; toTableId: number; toVersion: number }
+  /**
+   * Neue Bestellung zum Mitnehmen mit ihren ersten Artikeln, `tableId` ist `takeawayDesk` und `expectedVersion` 0. Die Kennung des
+   * Besuchs kommt vom Gerät, daran findet es seine Bestellung wieder. Im Verlauf stehen dafür `open` und `send`.
+   */
+  | { kind: 'takeaway'; visitId: string; lines: Line[]; catalogRevision?: number; name?: string }
+  /** Bezahlt und ausgegeben. Offene Bons gelten damit als serviert, der Platz ist sofort frei. */
+  | { kind: 'pickup' } | PartyAction;
 export type ShiftEvent = {
   id: string; revision: number; kind: Action['kind'] | 'checkout'; actor: string; actorId?: string; label: string; tableId: number; at: string;
 };
@@ -174,6 +187,8 @@ export type Board = {
   splitPayment?: true;
   /** Der Server kennt die Aktion `moveTable`. */
   moveTable?: true;
+  /** Der Server kennt die Aktionen `takeaway` und `pickup`. */
+  takeaway?: true;
   /** Der Server kennt Tagesabschluss und Kassenbuch. */
   dayClosing?: true;
   /** Ältester früherer Geschäftstag, der noch nicht abgeschlossen ist. Der Verkauf läuft trotzdem weiter. */

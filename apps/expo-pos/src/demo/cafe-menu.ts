@@ -3,7 +3,9 @@
 import { gtinKey, gtinLimit } from '../../../../packages/shift/gtin';
 import type { PilotItem } from '../../../../packages/shift/pilot';
 import { byName } from '../../../../packages/shift/sort';
+import type { TaxKind } from '../../../../packages/shift/tax';
 import type { MenuCommand, MenuState } from './cafe-protocol';
+import { markOf, marksIn, suggestedMarks, taxName, unmarked, withMarks } from './cafe-tax';
 import { matchesSearch } from './shared-order';
 
 export type ArticleStatus = 'offered' | 'paused' | 'unpriced';
@@ -57,8 +59,12 @@ export type ArticleDraft = {
   gtins?: string[];
   /** Was gerade im Feld „Barcode“ steht. Es zählt beim Speichern mit. */
   code?: string;
+  /** Eigene Steuerart, `null` heißt „Wie Kategorie“, ohne Angabe bleibt die gespeicherte. */
+  tax?: TaxKind | null;
+  /** Auswahl, bei der ein Milchgetränk keines mehr ist (`markOf`), ohne Angabe bleibt die gespeicherte. */
+  noMilk?: string[];
 };
-export type DraftField = 'name' | 'price' | 'detail' | 'groupId' | 'photo' | 'gtins' | 'reason';
+export type DraftField = 'name' | 'price' | 'detail' | 'groupId' | 'tax' | 'photo' | 'gtins' | 'reason';
 export type Editing = {
   /** Stand des Sortiments, auf dem diese Eingabe beruht. */
   revision: number;
@@ -108,11 +114,30 @@ export function addCode(editing: Editing, code: string): Pick<ArticleDraft, 'gti
 }
 export const removeCode = (editing: Editing, code: string): Pick<ArticleDraft, 'gtins'> => ({ gtins: listedCodes(editing).filter(other => other !== code) });
 
+type Edited = Pick<Editing, 'item' | 'draft'>;
+/** Steuerart, wie sie gespeichert würde. `null`: Es gilt die der Warengruppe. */
+export const taxOf = ({ item, draft }: Edited): TaxKind | null => draft.tax === undefined ? item?.tax ?? null : draft.tax;
+/** Markierte Auswahl, wie sie gespeichert würde. */
+export const marksOf = ({ item, draft }: Edited) => draft.noMilk ?? (item ? marksIn(item) : []);
+/** Ein neues Milchgetränk ohne Markierung bekommt den Vorschlag nach den Namen. Jede andere Steuerart lässt die Auswahl, wie sie war. */
+export function chooseTax(editing: Edited, tax: TaxKind | null): Pick<ArticleDraft, 'tax' | 'noMilk'> {
+  const { item, draft } = editing;
+  if (tax !== 'milchgetraenk') return { tax, noMilk: undefined };
+  return { tax, noMilk: taxOf(editing) === tax || marksOf(editing).length || !item ? draft.noMilk : suggestedMarks(item) };
+}
+export function toggleMark(editing: Edited, mark: string): Pick<ArticleDraft, 'noMilk'> {
+  const marks = marksOf(editing);
+  return { noMilk: marks.includes(mark) ? marks.filter(other => other !== mark) : [...marks, mark] };
+}
+const taxChanged = (editing: Edited) => taxOf(editing) !== (editing.item?.tax ?? null);
+const marksChanged = ({ item, draft: { noMilk } }: Edited) => !!item && !!noMilk
+  && item.modifierGroups.some(group => group.options.some(option => noMilk.includes(markOf(group, option)) !== !!option.noMilk));
+
 /** Kurze Beschreibung der eigenen Änderung, zugleich Vorschlag für den Grund. */
 export function changesOf(editing: Editing): string[] {
   const { item, start, draft } = editing;
   if (!item) {
-    const touched = !start || text(draft.name) || draft.price.trim() || text(draft.detail) || draft.photo || draft.groupId !== start.groupId || codesChanged(editing);
+    const touched = !start || text(draft.name) || draft.price.trim() || text(draft.detail) || draft.photo || draft.groupId !== start.groupId || codesChanged(editing) || taxChanged(editing);
     return touched ? ['Neu angelegt'] : [];
   }
   const cents = priceCents(draft.price);
@@ -122,6 +147,7 @@ export function changesOf(editing: Editing): string[] {
     text(draft.name) !== item.name && 'Name geändert',
     cents !== item.cents && (item.cents ? 'Preis geändert' : 'Preis eingetragen'),
     draft.groupId !== item.groupId && 'Warengruppe geändert',
+    taxChanged(editing) ? 'Steuer geändert' : marksChanged(editing) && 'Steuer der Auswahl geändert',
     text(draft.detail) !== item.detail && 'Beschreibung geändert',
     codesChanged(editing) && 'Barcode geändert',
     draft.photo ? 'Bild geändert' : draft.photo === null && item.hasPhoto && 'Bild entfernt',
@@ -153,14 +179,15 @@ export function problemsOf(editing: Editing, menu: MenuState): Partial<Record<Dr
   };
 }
 
-/** Genau die Felder des Servers. Auswahl und Vornotizen gehen unverändert mit. Barcodes nur, wenn sie jemand geändert hat: Fehlen sie, behält der Server seine. */
+/** Genau die Felder des Servers. Auswahl und Vornotizen gehen unverändert mit. Barcodes und Steuerart nur, wenn sie jemand geändert hat: Fehlen sie, behält der Server seine. */
 export function commandOf(key: string, editing: Editing): MenuCommand {
   const { item, draft, revision } = editing;
   const article = {
     name: text(draft.name), detail: text(draft.detail), groupId: draft.groupId, cents: priceCents(draft.price) ?? 0, available: offers(draft),
-    modifierGroups: item?.modifierGroups ?? [], notePresets: item?.notePresets ?? [],
+    modifierGroups: withMarks(item?.modifierGroups ?? [], draft.noMilk), notePresets: item?.notePresets ?? [],
     ...(draft.photo === undefined ? null : { photo: draft.photo }),
     ...(codesChanged(editing) ? { gtins: codesOf(editing) } : null),
+    ...(taxChanged(editing) ? { tax: taxOf(editing) } : null),
   };
   const command = { key, revision, reason: editing.reason.trim() || changesOf(editing).join(', ') || 'Artikel bearbeitet' };
   return item ? { ...command, article: { id: item.id, ...article } } : { ...command, article };
@@ -200,10 +227,20 @@ export function rebase(editing: Editing, menu: MenuState): Editing {
     mine.gtins = [...after.filter(code => !before.some(sameCode(code)) || draft.gtins!.some(sameCode(code))),
       ...draft.gtins.filter(code => !before.some(sameCode(code)) && !after.some(sameCode(code)))];
   }
+  const [marked, markedNow] = [marksIn(item), marksIn(now)];
+  if (draft.noMilk && taxOf({ item: now, draft }) !== 'milchgetraenk') delete mine.noMilk;
+  else if (draft.noMilk && start) {
+    // Wie bei den Barcodes: der neue Stand, ohne was hier abgewählt, und mit dem, was hier dazugekommen ist.
+    mine.noMilk = [...markedNow.filter(mark => !marked.includes(mark) || draft.noMilk!.includes(mark)),
+      ...draft.noMilk.filter(mark => !marked.includes(mark) && !markedNow.includes(mark))];
+  }
   const conflict = fields.filter(field => !same(field, start ?? draft, current)).map(field => nowSaved(field, now));
-  if (start && JSON.stringify([item.modifierGroups, item.notePresets]) !== JSON.stringify([now.modifierGroups, now.notePresets])) {
+  if (start && JSON.stringify([unmarked(item.modifierGroups), item.notePresets]) !== JSON.stringify([unmarked(now.modifierGroups), now.notePresets])) {
     conflict.push('Auswahl geändert');
   }
+  const taxNow = now.tax ?? null;
+  if ((start ? item.tax ?? null : draft.tax === undefined ? taxNow : draft.tax) !== taxNow) conflict.push(`Steuer jetzt ${taxNow ? taxName[taxNow] : 'wie Kategorie'}`);
+  if ([...start ? marked : draft.noMilk ?? markedNow].sort().join() !== [...markedNow].sort().join()) conflict.push('Steuer der Auswahl geändert');
   if (codeKeys(start ? item.gtins : draft.gtins ?? now.gtins) !== codeKeys(now.gtins)) conflict.push(now.gtins?.length ? `Barcode jetzt ${now.gtins.join(', ')}` : 'Barcode jetzt leer');
   return { ...rest, revision: menu.profile.revision, item: now, start: current, draft: mine, conflict };
 }
@@ -211,12 +248,14 @@ export function rebase(editing: Editing, menu: MenuState): Editing {
 /** Eingabe aus einem gesendeten, aber nicht übernommenen Befehl, etwa nach einem Neustart der App. */
 export function resume(command: MenuCommand): Editing {
   const { article } = command;
-  const { name, detail, groupId, cents, photo, gtins } = article;
+  const { name, detail, groupId, cents, photo, gtins, tax, modifierGroups } = article;
+  const noMilk = marksIn(article);
   return {
     revision: command.revision, start: null, stale: true, reason: '',
-    item: 'id' in article ? { ...article, status: !cents ? 'unpriced' : article.available ? 'offered' : 'paused', groupName: '', station: 'bar', hasPhoto: false } : null,
+    item: 'id' in article ? { ...article, tax: tax ?? undefined, modifierGroups: unmarked(modifierGroups), status: !cents ? 'unpriced' : article.available ? 'offered' : 'paused', groupName: '', station: 'bar', hasPhoto: false } : null,
     draft: { name, detail, groupId, price: priceInput(cents), available: article.available || !cents,
-      ...(photo === undefined ? null : { photo }), ...(gtins === undefined ? null : { gtins }) },
+      ...(photo === undefined ? null : { photo }), ...(gtins === undefined ? null : { gtins }), ...(tax === undefined ? null : { tax }),
+      ...(modifierGroups.some(group => group.options.some(option => option.noMilk !== undefined)) ? { noMilk } : null) },
   };
 }
 
@@ -224,7 +263,7 @@ export function resume(command: MenuCommand): Editing {
 export function fieldFor(message: string): DraftField | undefined {
   const places: [RegExp, DraftField][] = [
     // Zuerst: Die Ablehnung nennt oft den Namen eines anderen Artikels, in dem jedes Wort stehen kann.
-    [/Barcode/, 'gtins'], [/Beschreibung/, 'detail'], [/Warengruppe/, 'groupId'], [/bild/i, 'photo'], [/preis/i, 'price'], [/Änderungsgrund/, 'reason'],
+    [/Barcode/, 'gtins'], [/Steuer|Milchgetränk/, 'tax'], [/Beschreibung/, 'detail'], [/Warengruppe/, 'groupId'], [/bild/i, 'photo'], [/preis/i, 'price'], [/Änderungsgrund/, 'reason'],
     [/Namen|Artikelname/, 'name'],
   ];
   return places.find(([pattern]) => pattern.test(message))?.[1];

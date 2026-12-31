@@ -3,6 +3,7 @@ import type {
 } from '../../../../packages/shift/live';
 import { optionQuote } from '../../../../packages/shift/order-options';
 import { allPartiesFinished, applyPartyAction, canCheckoutParty, PartyError, partyFinished, partyLabel, partyTickets, selectedParty } from '../../../../packages/shift/parties';
+import { firstTakeaway, takeawayDesk, takeawayLabel } from '../../../../packages/shift/takeaway';
 import type { Transport } from '../../../../packages/shift/transport';
 import type { ManageCommand, ManageResult, Plan } from './cafe-protocol';
 import { initialGroups, products, seedCatalog } from './catalog-seed';
@@ -19,7 +20,7 @@ function emptyBoard(at: string, plan?: Plan): Board {
     revision: 0, businessDate: date, venue: 'Café Ufer', events: [],
     control: { date, version: 0, open: true, start: '08:55', end: '18:15', devices: ['Dieses Gerät'] },
     businessTotals: { date, orderCount: 0, orderCents: 0, receiptCount: 0, testRevenueCents: 0 },
-    ...(plan ? { plan, catalogRevision: 1 } : { testCheckout: true, tableParties: true, guestCount: true }), orderOptions: true,
+    ...(plan ? { plan, catalogRevision: 1 } : { testCheckout: true, tableParties: true, guestCount: true, takeaway: true }), orderOptions: true,
     tables: plan ? [] : [4, 2, 6, 4, 2, 4].map((seats, i) => ({
       id: i + 1, room: i < 4 ? 'Restaurant' : 'Terrasse', seats, version: 0,
       guests: 0, status: 'free', since: null, visitId: null, tickets: [],
@@ -77,6 +78,8 @@ function transition(board: Board, table: SharedTable, action: Action, at: string
 
 export type ExampleSale = Pick<TestCheckout, 'method' | 'serviceMode' | 'tableId'> & {
   receipt: TestReceipt; tickets: Ticket[]; groupName: string;
+  /** Nur bei einer Mitnahme: „Mitnehmen 3“. */
+  takeaway?: string;
 };
 
 export function localRegister(now = () => new Date().toISOString(), plan?: Plan) {
@@ -85,13 +88,17 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
   let sequence = 0;
   const memory = new Map<string, string>();
   const sales: ExampleSale[] = [];
+  /** Bisherige Mitnahmen dieser Übung. */
+  let orders = 0;
   const replies = new Map<string, NonNullable<Reply['result']>>();
   const payments = new Map<string, TestCheckoutResult>();
   const changes = new Map<string, ManageResult>();
   function commit(table: SharedTable, kind: Action['kind'] | 'checkout', at: string, label: string) {
     const revision = board.revision + 1;
     const event = { id: 'demo-' + revision, tableId: table.id, actor, kind, at, label, revision };
-    const tables = board.tables.map(t => t.id === table.id ? { ...table, version: t.version + 1 } : t);
+    // Eine Mitnahme steht nur im Stand, solange sie offen ist.
+    const kept = kind === 'takeaway' ? [...board.tables, table] : kind === 'pickup' ? board.tables.filter(t => t.id !== table.id) : board.tables;
+    const tables = kept.map(t => t.id === table.id ? { ...table, version: t.version + 1 } : t);
     // Count each sent ticket once, even while a paid group is still at the table.
     const tickets = [...sales.flatMap(sale => sale.tickets),
       ...tables.flatMap(t => t.tickets.filter(ticket => !selectedParty(t, ticket.partyId)?.testReceipt))];
@@ -101,6 +108,16 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
       testRevenueCents: sales.reduce((sum, sale) => sum + sale.receipt.totalCents, 0),
     };
     board = { ...board, revision, tables, businessTotals, events: [...board.events, event] };
+  }
+  function takeaway({ visitId, lines, name }: Extract<Action, { kind: 'takeaway' }>, at: string) {
+    if (!board.takeaway || board.tables.some(t => t.visitId === visitId)) return undefined;
+    let id = firstTakeaway;
+    while (board.tables.some(t => t.id === id)) id++;
+    const number = orders + 1;
+    const next = transition(board, { id, label: takeawayLabel(number), room: 'Mitnehmen', seats: 0, version: 0, guests: 0, status: 'open',
+      since: at, visitId, tickets: [], takeaway: { number, ...(name ? { name } : {}) } }, { kind: 'send', lines }, at);
+    if (next) orders = number;
+    return next;
   }
   function apply({ key, tableId, expectedVersion, action }: Request) {
     const table = board.tables.find(t => t.id === tableId && t.version === expectedVersion);
@@ -116,10 +133,17 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
         throw error;
       }
     }
-    const next = board.control?.open && table && transition(board, table, action, at);
-    if (!next) return { key, ok: false, message: 'Bitte den Tisch erneut prüfen.' };
+    if (action.kind === 'pickup') {
+      if (!board.control?.open || !table?.takeaway || !allPartiesFinished(table)) return { key, ok: false, message: 'Bitte zuerst kassieren.' };
+      const message = table.label + ' · Abgeholt';
+      commit(table, 'pickup', at, message);
+      return { key, ok: true, message };
+    }
+    const next = board.control?.open && (action.kind === 'takeaway' ? tableId === takeawayDesk ? takeaway(action, at) : undefined
+      : table && transition(board, table, action, at));
+    if (!next) return { key, ok: false, message: action.kind === 'takeaway' ? 'Bitte die Bestellung erneut prüfen.' : 'Bitte den Tisch erneut prüfen.' };
     let message = '';
-    if (action.kind === 'send') {
+    if (action.kind === 'send' || action.kind === 'takeaway') {
       const stations = [...new Set(next.tickets.filter(t => t.status === 'queued').map(t => stationName[t.station]))];
       message = 'Bestellung gesendet. Unter „' + stations.join('“ und „') + '“ fertig melden.';
     }
@@ -158,11 +182,11 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
     } else {
       const receipt = { number: 'DEMO-' + (sales.length + 1), totalCents, tipCents };
       const groupName = partyLabel(table, party.id);
-      sales.unshift({ tableId, method, serviceMode, receipt, tickets, groupName });
+      sales.unshift({ tableId, method, serviceMode, receipt, tickets, groupName, ...(table.takeaway ? { takeaway: table.label } : {}) });
       const next = table.parties
         ? { ...table, parties: table.parties.map(p => p.id === party.id ? { ...p, testReceipt: receipt } : p) }
         : { ...table, testReceipt: receipt };
-      commit(next, 'checkout', now(), groupName + ' · ' + receipt.number + ' · ' + method);
+      commit(next, 'checkout', now(), (table.takeaway ? table.label : groupName) + ' · ' + receipt.number + ' · ' + method);
       result = { key, ok: true, receipt };
     }
     payments.set(key, result);

@@ -6,17 +6,21 @@ import {
 } from './design/index';
 import { lineKey, lineName, lineOptions } from '../../../../packages/shift/order-options';
 import { partyLabel, tableParties } from '../../../../packages/shift/parties';
+import { roomTables, takeawayDesk } from '../../../../packages/shift/takeaway';
 import { placeName } from './place';
 import { pilot } from './pilot';
 import { SharedFrame, type ShiftView } from './shared-frame';
 import { currentTable, sameVisit, sortedTables, stationName, tableState, type SortMode, type Workstation } from './shared-order';
 import { ServiceTable } from './shared-service';
 import { deskOf } from './cafe-desk';
-import { tableSize, toolRow, touchTarget } from './cafe-density';
+import { tableSize, tabletWidth, toolRow, touchTarget } from './cafe-density';
 import { CafeGrid } from './cafe-layout';
 import { useSizeControl } from './cafe-size-control';
 import { StationView } from './cafe-station';
 import { ActivityStrip } from './cafe-strip';
+import { foundTakeaways } from './cafe-takeaway';
+import { TakeawayRow, TakeawayStart } from './cafe-takeaway-view';
+import { sheetSettled, useSettled } from './cafe-fresh';
 import { boardTime, waitingMinutes } from './cafe-wait';
 import { TableFace } from './table-face';
 import { tableTint } from './table-tint';
@@ -58,7 +62,8 @@ function PreviousDrafts({ view, board }: Props) {
       />
       {expanded ? drafts.map(draft => {
         const key = JSON.stringify([draft.visit, draft.partyId]);
-        const table = board.tables.find(t => t.id === draft.table);
+        // Den Platz einer beendeten Mitnahme kann schon die nächste haben.
+        const table = board.tables.find(t => t.id === draft.table && (draft.table < takeawayDesk || t.visitId === draft.visit));
         const label = board.tableParties && table?.visitId === draft.visit ? partyLabel(table, draft.partyId ?? draft.visit) : '';
         return (
         <Card key={key} padding="sm" style={styles.card}>
@@ -116,11 +121,16 @@ export function Service({ view, board, tasks = false, home = 0, first }: Props &
   const { width = 390 } = useLayoutMetrics();
   const [sort, setSort] = useState<SortMode>('Nummer');
   const [selected, select] = useState<SharedTable | null>(() => board.tables.find(({ id }) => id === first) ?? null);
+  /** „Kassieren“ im Streifen: Das Blatt steht gleich offen. */
+  const [paying, pay] = useState<number>();
   const [query, setQuery] = useState('');
   const [area, setArea] = useState<'Alle' | 'Restaurant' | 'Terrasse'>('Alle');
   const size = useSizeControl('tables', { enabled: !!view.cafe && !tasks });
   const desk = deskOf(view.client);
   const [asked, answer] = useState(home);
+  /** „Mitnehmen“ liegt am Handy dort, wo eben noch „Wartet auf Abholung“ stand. */
+  const back = useSettled();
+  const open = (table: SharedTable, version?: number) => { pay(version); select(table); };
   if (asked !== home) {
     answer(home);
     select(null);
@@ -128,18 +138,23 @@ export function Service({ view, board, tasks = false, home = 0, first }: Props &
   if (selected && asked === home) {
     // Der Besuch beginnt erst am Server. Wer den Tisch frei angetippt und etwas gewählt hat, geht mit in den neuen Besuch.
     const followed = desk.follow(selected);
-    const table = currentTable(selected, board.tables) ?? followed;
+    const draft = selected.id === takeawayDesk ? view.client.getTakeaway() : undefined;
+    const table = currentTable(selected, board.tables) ?? followed ?? (draft?.visitId === selected.visitId ? draft : undefined);
     if (table && table === followed && !sameVisit(selected, table)) select(table);
-    const leave = () => select(null);
+    const leave = () => { back.change(); select(null); };
     if (!table) {
       return (
         <SharedFrame {...view} title={placeName(selected)} onBack={leave}>
-          <EmptyState
-            icon="swap"
-            title="Belegung geändert"
-            message="Bitte wähle den Tisch neu. Frühere Entwürfe bleiben getrennt."
-            action={{ label: 'Zu den Tischen', onPress: leave }}
-          />
+          {selected.takeaway ? (
+            <EmptyState icon="bag" title="Bestellung beendet" message="Ein anderes Gerät hat sie abgeschlossen." action={{ label: 'Zu den Tischen', onPress: leave }} />
+          ) : (
+            <EmptyState
+              icon="swap"
+              title="Belegung geändert"
+              message="Bitte wähle den Tisch neu. Frühere Entwürfe bleiben getrennt."
+              action={{ label: 'Zu den Tischen', onPress: leave }}
+            />
+          )}
         </SharedFrame>
       );
     }
@@ -148,34 +163,49 @@ export function Service({ view, board, tasks = false, home = 0, first }: Props &
         view={view}
         board={board}
         table={table}
+        payVersion={paying}
         leave={leave}
-        onUpdate={next => select(previous => previous === selected ? next : previous)}
+        onUpdate={next => {
+          if (!next) back.change();
+          select(previous => previous === selected ? next : previous);
+        }}
       />
     );
   }
   const filter = !!view.cafe && !tasks;
-  const room = filter && area !== 'Alle' ? board.tables.filter(t => t.room === area) : board.tables;
+  // Eine Mitnahme ist kein Tisch: Sie steht in ihrer eigenen Zeile und zählt nirgends mit.
+  const all = roomTables(board.tables);
+  const orders = foundTakeaways(board.tables, query).filter(t => !tasks || t.tickets.every(b => b.status !== 'queued'));
+  const room = filter && area !== 'Alle' ? all.filter(t => t.room === area) : all;
   const matching = sortedTables(tasks ? room.filter(t => tableState(t, board).rank <= 2) : room, tasks ? 'Aufgabe' : sort, query, board);
   // „Aufgabe“ zeigt nur Tische, an denen etwas offen ist. `hidden` zählt die freien, die Bereich und Suche erfüllen.
   const due = !tasks && sort === 'Aufgabe';
   const tables = due ? matching.filter(t => t.status !== 'free') : matching;
   const hidden = matching.length - tables.length;
   const narrowed = !!query.trim() || area !== 'Alle';
-  const summary = filter ? tables : board.tables;
+  const summary = filter ? tables : all;
   const free = summary.filter(t => t.status === 'free').length;
   const ready = summary.filter(t => t.tickets.some(b => b.status === 'ready')).length;
   const seated = summary.filter(t => t.status === 'seated').length;
   const cleaning = summary.filter(t => t.status === 'cleaning').length;
   const count = due ? [`${tables.length || 'Kein'} ${tables.length > 1 ? 'Tische' : 'Tisch'} mit Aufgabe`, hidden && `${hidden} frei`].filter(Boolean).join(' · ')
-    : filter ? `${tables.length} von ${board.tables.length} Tischen · ${free} frei` : `Tische · ${free} frei`;
+    : filter ? `${tables.length} von ${all.length} Tischen · ${free} frei` : `Tische · ${free} frei`;
   const strip = filter && (board.teamOperations || view.station === 'service');
   const details = [!strip && ready && `${ready} zum Servieren`,
     seated && `${seated} zum Übernehmen`, cleaning && `${cleaning} zu reinigen`].filter(Boolean);
   const now = boardTime(board, view.state.lastSync);
   const tile = tableSize(width, size.level);
+  const phone = width < tabletWidth;
+  const start = strip && board.takeaway ? (
+    <TakeawayStart client={view.client} wide={phone} open={() => {
+      const next = back.settled() && sheetSettled() ? view.client.startTakeaway() : undefined;
+      if (next) open(next);
+    }} />
+  ) : null;
   return (
-    <SharedFrame {...view} title={view.cafe ? tasks ? 'Aufgaben' : 'Tische' : undefined} dense footer={size.bar}>
-      {filter ? <ActivityStrip board={board} view={view} open={select} serve={strip} idle="Nichts servierbereit, niemand wartet lange" /> : null}
+    <SharedFrame {...view} title={view.cafe ? tasks ? 'Aufgaben' : 'Tische' : undefined} dense headerAction={phone ? undefined : start}
+      footer={phone && start ? <View style={styles.foot}>{size.bar}{start}</View> : size.bar}>
+      {filter ? <ActivityStrip board={board} view={view} open={open} pay={table => open(table, table.version)} serve={strip} idle="Nichts servierbereit, niemand wartet lange" /> : null}
       <PreviousDrafts view={view} board={board} />
       <View style={styles.tools}>
         {filter ? (
@@ -203,11 +233,12 @@ export function Service({ view, board, tasks = false, home = 0, first }: Props &
           {details.length ? <Txt variant="caption" weight="semibold" color={color.accentText} tabular>{details.join(' · ')}</Txt> : null}
         </View>
       </View>
+      <TakeawayRow tables={orders} board={board} view={view} now={now} open={open} />
       {!tables.length && hidden ? (
         <EmptyState title="Nichts offen" icon="check-circle"
           message={!narrowed ? 'Alle Tische sind frei.' : hidden === 1 ? `${placeName(matching[0])} ist frei.` : `${hidden} passende Tische sind frei.`}
           action={{ label: narrowed ? 'Freie Tische zeigen' : 'Alle Tische zeigen', onPress: () => setSort('Nummer') }} />
-      ) : !tables.length ? (
+      ) : !tables.length && !(orders.length && query.trim()) ? (
         <EmptyState title={tasks && !query ? 'Keine offenen Aufgaben' : 'Kein Tisch gefunden'} icon={tasks && !query ? 'check-circle' : 'search'}
           message={tasks && !query ? 'Sobald etwas zu tun ist, erscheint der Tisch hier.' : 'Prüfe die Suche oder wähle einen anderen Bereich.'}
           action={filter && (query || area !== 'Alle') ? {
@@ -236,7 +267,7 @@ export function Service({ view, board, tasks = false, home = 0, first }: Props &
             <Tile
               key={table.id}
               testID="cafe-table-tile"
-              onPress={() => select(table)}
+              onPress={() => open(table)}
               haptic="select"
               style={[styles.tile, tile.padding]}
               cornerRadius={tile.radius}
@@ -268,6 +299,7 @@ const styles = StyleSheet.create({
   order: { flex: 1, minWidth: 0 },
   count: { flexGrow: 1, flexDirection: 'row', flexWrap: 'wrap', columnGap: space.xs, minHeight: 18, paddingBottom: 6 },
   tile: { flexGrow: 1 },
+  foot: { gap: space.xs },
   card: { gap: space.xs, alignSelf: 'stretch' },
   drafts: { gap: space.xs, paddingVertical: space.xxs, alignItems: 'flex-start' },
 });

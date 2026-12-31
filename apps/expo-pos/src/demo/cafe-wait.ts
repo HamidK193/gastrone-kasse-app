@@ -3,15 +3,18 @@ import type { Board, SharedTable, Ticket } from '../../../../packages/shift/type
 
 const minute = 60_000;
 
+const earliest = (tickets: Ticket[]) => tickets.reduce((first, ticket) => {
+  const sentAt = Date.parse(ticket.at);
+  return Number.isFinite(sentAt) ? Math.min(first, sentAt) : first;
+}, Infinity);
+
 function waitingSince(table: SharedTable): number {
+  // Zum Mitnehmen wird oft vorher bezahlt. Gewartet wird, bis Küche und Bar fertig sind.
+  if (table.takeaway) return earliest(table.tickets.filter(ticket => ticket.status === 'queued'));
   if ((table.status !== 'open' && table.status !== 'seated') || table.testReceipt || allPartiesFinished(table)) return NaN;
   if (table.tickets.length === 0) return table.guests > 0 && table.since ? Date.parse(table.since) : NaN;
 
-  return table.tickets.reduce((earliest, ticket) => {
-    if (ticket.status === 'served') return earliest;
-    const sentAt = Date.parse(ticket.at);
-    return Number.isFinite(sentAt) ? Math.min(earliest, sentAt) : earliest;
-  }, Infinity);
+  return earliest(table.tickets.filter(ticket => ticket.status !== 'served'));
 }
 
 /** Bestätigte Serverzeit, damit alle Geräte dieselbe Wartezeit zeigen. */

@@ -14,31 +14,31 @@ import { TipChoice } from './cafe-tip';
 import {
   Banner, Button, Card, Icon, IconButton, ListGroup, ListRow, PressableScale, Sheet, Txt, color, formatCents, radius, space, useLayoutMetrics,
 } from './design/index';
-import { placeName } from './place';
-import { openFor, paidFor } from './shared-order';
+import { calledName } from './place';
+import { itemStamp, openFor, paidFor } from './shared-order';
 
 const keyOf = ({ ticketId, lineIndex }: CheckoutItem) => `${ticketId}:${lineIndex}`;
-/** Dieselbe Position mit derselben offenen Menge zum selben Preis. */
-const stamp = (item: OpenItem, board: Board) => JSON.stringify([keyOf(item), item.quantity, item.line.productId, linePrice(item.line, board.products)]);
 
 /** `seen` ist, was beim Öffnen offen war. Nur daraus lässt sich wählen, die Liste bewegt sich unter dem Finger nicht. */
-export function SplitSheet({ checkout, table, board, partyId, seen, locked, photos = false, close }: {
+export function SplitSheet({ checkout, table, board, partyId, seen, locked, photos = false, close, done }: {
   checkout: Checkout; table: SharedTable; board: Board; partyId?: string; seen: OpenItem[]; locked: boolean; close: () => void;
   /** „Bilder“ ist an. */
   photos?: boolean;
+  /** Wie im Blatt „Testzahlung“. */
+  done?: () => void;
 }) {
   const { wide } = useLayoutMetrics();
   /** Am Handy steht die Menge über dem Minus. Der Platz geht an das Foto, für den Text bleibt so viel wie ohne. */
   const stacked = photos && !wide;
   const [chosen, choose] = useState<Record<string, number>>({});
   const [method, setMethod] = useState<TestCheckout['method']>();
-  const [serviceMode, setMode] = useState<TestCheckout['serviceMode']>('inhouse');
+  const [serviceMode, setMode] = useState<TestCheckout['serviceMode']>(table.takeaway ? 'takeaway' : 'inhouse');
   const [tip, setTip] = useState<Tip>(0);
   const fresh = useFreshView();
   const { products } = board;
-  const now = new Set(openItems(table, partyId ?? table.visitId ?? '').map(item => stamp(item, board)));
+  const now = new Set(openItems(table, partyId ?? table.visitId ?? '').map(item => itemStamp(item, board)));
   // Meldet die Küche währenddessen einen anderen Bon fertig, bleibt die Auswahl gültig. Jede Änderung an ihr selbst sperrt.
-  const stale = !seen.every(item => now.has(stamp(item, board)));
+  const stale = !seen.every(item => now.has(itemStamp(item, board)));
   const picked = seen.flatMap(item => chosen[keyOf(item)] ? [{ ...item, quantity: chosen[keyOf(item)] }] : []);
   const pieces = picked.reduce((sum, item) => sum + item.quantity, 0);
   const total = openFor(picked.map(({ line, quantity }) => ({ ...line, quantity, paid: 0 })), products);
@@ -55,12 +55,12 @@ export function SplitSheet({ checkout, table, board, partyId, seen, locked, phot
     if (!ready || !method || total === null || tipCents === undefined || !table.visitId) return;
     checkout.submit({ tableId: table.id, expectedVersion: table.version, visitId: table.visitId, method, tipCents, serviceMode,
       ...(partyId ? { partyId } : {}), totalCents: total,
-      items: picked.map(({ ticketId, lineIndex, quantity }) => ({ ticketId, lineIndex, quantity })) });
+      items: picked.map(({ ticketId, lineIndex, quantity }) => ({ ticketId, lineIndex, quantity })) }, done);
     close();
   };
   return (
     <Sheet visible testID="split-sheet" title="Getrennt zahlen" onClose={guarded(close)}
-      description={[placeName(table), group, 'Es wird kein Geld bewegt.'].filter(Boolean).join(' · ')}
+      description={[calledName(table), group, 'Es wird kein Geld bewegt.'].filter(Boolean).join(' · ')}
       footer={<>
         {stale ? null : (
           <View testID="split-sum" style={look.between}>
@@ -74,7 +74,7 @@ export function SplitSheet({ checkout, table, board, partyId, seen, locked, phot
         <Button title="Testzahlung bestätigen" size="md" disabled={!ready} onPress={guarded(confirm)} />
         <Button title="Abbrechen" size="sm" variant="quiet" onPress={guarded(close)} />
       </>}>
-      {stale ? <Banner tone="attention">Tisch wurde geändert. Bitte schließen und neu prüfen.</Banner> : (
+      {stale ? <Banner tone="attention">{table.takeaway ? 'Bestellung' : 'Tisch'} wurde geändert. Bitte schließen und neu prüfen.</Banner> : (
         <>
           <View style={styles.group}>
             <View style={styles.head}>

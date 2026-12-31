@@ -7,6 +7,7 @@ import { deskOf } from './cafe-desk';
 import { sheetSettled, useFreshView } from './cafe-fresh';
 import { guests } from './cafe-parties';
 import { Banner, Button, Chip, IconButton, Sheet, Txt, color, space } from './design/index';
+import { roomTables } from '../../../../packages/shift/takeaway';
 import { placeName } from './place';
 import { sortedTables } from './shared-order';
 
@@ -15,13 +16,13 @@ type Props = { table: SharedTable; board: Board; client: ShiftClient; disabled: 
 /** Freie Tische mit genug Plätzen. Liegt dort schon eine Auswahl von diesem Gerät, bleibt der Tisch außen vor, sonst käme sie zu diesen Gästen. */
 function targets({ table, board, client }: Omit<Props, 'disabled'>) {
   const desk = deskOf(client);
-  return sortedTables(board.tables, 'Nummer')
+  return sortedTables(roomTables(board.tables), 'Nummer')
     .filter(t => t.status === 'free' && t.id !== table.id && t.seats >= table.guests && !desk.at(t).lines.length);
 }
 
 /** Der Tisch ist offen, nicht ganz bezahlt, und der Server kennt den Umzug. */
 export const relocatable = (table: SharedTable, board: Board) =>
-  !!board.moveTable && table.status === 'open' && !table.testReceipt && !allPartiesFinished(table);
+  !!board.moveTable && !table.takeaway && table.status === 'open' && !table.testReceipt && !allPartiesFinished(table);
 
 /** Der Knopf dazu. Das Blatt gehört neben die Ansicht, weil der Knopf beim Drehen seine Stelle wechselt. */
 export function MoveButton({ look = 'text', disabled, start }: { disabled: boolean; start: () => void;

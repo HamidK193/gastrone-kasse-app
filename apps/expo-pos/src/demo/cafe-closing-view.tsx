@@ -64,8 +64,8 @@ function OpenDays({ state, stops, started, disabled, loading, begin, reload, ope
       </Card>
       {stops.length ? (
         <ListGroup dense title="Zuerst erledigen" aside={<Button title="Neu laden" size="xs" variant="quiet" icon="refresh" loading={loading} onPress={reload} />}>
-          {stops.map(({ key, name, detail, table, card }) => (
-            <ListRow key={key} testID="closing-stop" dense title={name} subtitle={detail} icon={table !== undefined ? 'tables' : 'card'}
+          {stops.map(({ key, name, detail, table, takeaway, card }) => (
+            <ListRow key={key} testID="closing-stop" dense title={name} subtitle={detail} icon={takeaway ? 'bag' : table !== undefined ? 'tables' : 'card'}
               onPress={table !== undefined ? openTable && (() => openTable(table)) : card ? openSale : undefined} />
           ))}
         </ListGroup>

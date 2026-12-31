@@ -6,8 +6,9 @@ import {
   color, formatCents, radius, space, tone as tones, useLayoutMetrics, type Tone,
 } from './design/index';
 import { lineKey, optionQuote, orderCatalog, type OrderItem } from '../../../../packages/shift/order-options';
-import { openItems, partyFinished, partyLabel, partyTickets, tableParties, type OpenItem } from '../../../../packages/shift/parties';
+import { allPartiesFinished, openItems, partyFinished, partyLabel, partyTickets, tableParties, type OpenItem } from '../../../../packages/shift/parties';
 import { byName } from '../../../../packages/shift/sort';
+import { takeawayDesk } from '../../../../packages/shift/takeaway';
 import { CloseParty, GuestCount, guests as guestCount, GuestSheet, MoveDraft, NewParty, PartyAdd, PartyBar } from './cafe-parties';
 import { asksFirst, OptionsSheet, quickLine, startSelection, type Selection } from './cafe-options';
 import { CatalogTools, Folders, useCatalogPath } from './cafe-catalog';
@@ -16,7 +17,7 @@ import { BonLines } from './cafe-bon-lines';
 import { ClearActivity, EndingSheet, VisitEnd, type Ending } from './cafe-visit';
 import { deskOf, firstOpenParty } from './cafe-desk';
 import { lineChars, orderRow, sidePanel, sideText, sideWidth, touchTarget } from './cafe-density';
-import { sheetSettled, useSettled } from './cafe-fresh';
+import { sheetSettled, useFreshView, useSettled } from './cafe-fresh';
 import { look } from './cafe-layout';
 import { MoveButton, MoveSheet, relocatable } from './cafe-move';
 import { underway, type OpeningPhase } from './cafe-opening';
@@ -26,9 +27,11 @@ import { DiscardDraft, DraftLines, OrderBar, type DraftFocus } from './cafe-revi
 import { useSizeControl } from './cafe-size-control';
 import { PaidParts, SplitSheet } from './cafe-split';
 import { TableSummary } from './cafe-table-summary';
+import { inWork, takeawayState } from './cafe-takeaway';
+import { PickupSheet, TakeawayHandover, TakeawayName } from './cafe-takeaway-view';
 import { Articles, CompactRow, payKeyStyle, rowBody, rows, stackedRow } from './cafe-rows';
 import { pilot } from './pilot';
-import { placeName } from './place';
+import { calledName, placeName } from './place';
 import { SharedFrame, TicketLines, type ShiftView } from './shared-frame';
 import {
   canClear, changeQuantity, configureLine, matchesSearch, openFor, paidFor, settlement, splittable, stationName, timeOf,
@@ -41,6 +44,8 @@ interface Props {
   leave: () => void;
   onUpdate: (next: SharedTable | null) => void;
   clearVersion?: number;
+  /** „Kassieren“ steht gleich offen. */
+  payVersion?: number;
   initialPartyId?: string;
 }
 
@@ -64,8 +69,16 @@ const openingText: Record<OpeningPhase, string> = {
   frei: 'Noch frei', oeffnet: 'Wird geöffnet …', unklar: 'Antwort fehlt', abgelehnt: 'Nicht geöffnet', offen: '',
 };
 
-export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion, initialPartyId }: Props) {
+export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion, payVersion, initialPartyId }: Props) {
   const { client, state } = view;
+  /** Bestellung zum Mitnehmen: ein Besuch ohne Tisch, Gäste und Gruppen. Er endet mit „Abgeholt“. */
+  const takeaway = !!table.takeaway;
+  /** Sie ist noch nicht gesendet. Bis dahin kennt sie nur dieses Gerät. */
+  const starting = table.id === takeawayDesk;
+  const [placing, place] = useState(starting);
+  const [settledBefore] = useState(() => allPartiesFinished(table));
+  const [collecting, setCollecting] = useState(false);
+  const entered = useFreshView();
   const { width, height, fontScale } = useLayoutMetrics();
   const split = !!view.cafe && sideWidth(width) > 0;
   /** In der schmalen Spalte am iPad hoch passt ein langer Knopf nicht mehr neben seinen Text. */
@@ -95,7 +108,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   /** „Getrennt zahlen“ ist offen, mit den Artikeln, die beim Öffnen offen waren. */
   const [dividing, divide] = useState<OpenItem[]>();
   /** „Kassieren“ ist offen, mit dem Tischstand beim Öffnen. */
-  const [paying, pay] = useState<number>();
+  const [paying, pay] = useState(payVersion);
   const [relocating, relocate] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
   const free = table.status === 'free';
@@ -116,7 +129,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   });
   useEffect(() => desk.note(board, table, groupId, quoted.map(({ line, quote }) => ({ line, cents: quote?.cents }))));
   const title = placeName(table);
-  const frame = { ...view, title, onBack: leave };
+  const frame = { ...view, title: starting ? title : calledName(table), onBack: leave };
   const party = guestCount(table.guests);
   const shown = dialog && dialog.visit === table.visitId && dialog.group === groupId ? dialog : undefined;
   if (dialog && !shown) setDialog(undefined);
@@ -180,7 +193,14 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   const finished = !!paid || !!current?.closed;
   // Kam inzwischen etwas dazu, das noch nicht serviert ist, gibt es nichts zu kassieren. Das Blatt kommt danach nicht von selbst wieder.
   if (paying !== undefined && !due) pay(undefined);
-  const editable = free || (!finished && !disabled && table.status === 'open');
+  // Die gesendete Mitnahme ist im Stand angekommen, auch erst nach einer Störung. Zum Mitnehmen wird meist gleich bezahlt.
+  if (placing && !starting) {
+    place(false);
+    if (due && checkout && board.testCheckout) pay(table.version);
+  }
+  // Der Entwurf einer Mitnahme braucht keine Verbindung. Gesperrt ist er nur, solange die Antwort auf das Senden fehlt.
+  const locked = starting ? state.status === 'pending' || state.status === 'uncertain' : disabled;
+  const editable = free || (!finished && !locked && table.status === 'open');
   const groupProps = current && { party: current, table, client, board, disabled: disabled || !!checkout?.blocked };
   const groups = groupProps && parties.length > 1 ? <PartyBar {...groupProps} choose={id => {
     choose(id); setStage(idle); select(undefined); move(undefined); divide(undefined); pay(undefined); relocate(false); setClearing(null); expand(false);
@@ -249,7 +269,8 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   const prices = JSON.stringify(repriced.map(({ line, quote }) => [lineKey(line), quote?.cents]));
   /** Erste Zeile, wegen der „Bestellung senden“ nur den Entwurf zeigt. Einen neuen Preis zeigt er einmal, danach gilt er. */
   const affected = finished ? draft[0] : lacking[0] ?? (stage.prices === prices ? undefined : repriced[0]);
-  const settled = () => path.settled() && sheetSettled();
+  // „Mitnehmen“ liegt am Handy dort, wo gleich Ordner stehen.
+  const settled = () => path.settled() && sheetSettled() && !(starting && entered());
   const showDraft = (open: boolean) => {
     if (!bar.settled() || !sheetSettled()) return;
     bar.change();
@@ -267,7 +288,9 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
     }
     if (!editable || !quantity || total === null || selection || moving) return;
     setStage({ ...stage, sent: true });
-    if (await client.send(table, { kind: 'send', lines, ...revision, ...(groupId ? { partyId: groupId } : {}) })) {
+    const name = table.takeaway?.name?.replace(/\s+/g, ' ').trim();
+    if (await client.send(table, starting ? { kind: 'takeaway', visitId: table.visitId!, lines, ...revision, ...(name ? { name } : {}) }
+      : { kind: 'send', lines, ...revision, ...(groupId ? { partyId: groupId } : {}) })) {
       path.hold();
       reset();
       desk.dismiss(table);
@@ -315,8 +338,8 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   ) : null;
   const mover = groupProps && moving ? <MoveDraft {...groupProps} source={moving} close={() => move(undefined)} /> : null;
   const discard = quantity ? (
-    <DiscardDraft quantity={quantity} disabled={free ? underway(opening) : disabled} large={beside} onDiscard={() => {
-      if (!free && disabled) return;
+    <DiscardDraft quantity={quantity} disabled={free ? underway(opening) : locked} large={beside} onDiscard={() => {
+      if (!free && locked) return;
       path.hold();
       setStage(idle);
       // Den Entwurf einer bezahlten Gruppe gibt der ShiftClient nur noch zum Verwerfen her.
@@ -335,11 +358,26 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   const relocation = { table, board, client, disabled: disabled || !!checkout?.blocked };
   const orders = groupId ? partyTickets(table, groupId) : table.tickets;
   const visit = { view, board, table, orders, paid: !!paid, hasDraft };
-  const closable = groupProps && !orders.length && !quantity && !finished && (!board.teamOperations || parties.length > 1);
+  const closable = groupProps && !takeaway && !orders.length && !quantity && !finished && (!board.teamOperations || parties.length > 1);
   const seated = current?.guests ?? table.guests;
   const seats = { count: !free ? seated : underway(opening) ? opening.guests ?? guests : guests, disabled: free ? underway(opening) : disabled || !!checkout?.blocked };
   const setSeats = free ? setGuests : board.guestCount
     ? (count: number) => void client.send(table, { kind: 'guests', partyId: groupId ?? table.visitId!, guests: count }) : undefined;
+  const collect = async () => {
+    setCollecting(false);
+    if (await client.send(table, { kind: 'pickup' })) onUpdate(null);
+  };
+  const done = takeaway ? () => onUpdate(null) : undefined;
+  /** Kennt der Stand die Zahlung noch nicht, lehnt der Server das Abholen ab. Solange das Belegblatt die Abholung anbietet, steht sie nur dort. */
+  const waits = disabled || !!checkout?.blocked || !allPartiesFinished(table);
+  const handover = takeaway && paid && checkout?.handover !== table.visitId ? (
+    <TakeawayHandover asked={!settledBefore} stacked={width < 480} disabled={waits} wait={() => { if (settled()) leave(); }}
+      collect={() => {
+        if (waits || !settled()) return;
+        if (inWork(table)) setCollecting(true);
+        else void collect();
+      }} />
+  ) : null;
   /**
    * Blätter liegen neben der Ansicht, nicht darin. Beim Drehen und bei wenig Höhe baut sie sich um, was im Blatt gewählt ist, bliebe
    * sonst nicht stehen. Der feste Schlüssel hält sie auch, wenn der Entwurf dabei neben die Artikel rückt.
@@ -349,8 +387,9 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
       {sheet}
       {mover}
       {dividing && checkout && !finished
-        ? <SplitSheet {...{ checkout, table, board }} partyId={groupId} seen={dividing} locked={divideLocked} photos={sizing.photos} close={() => divide(undefined)} /> : null}
-      {paying !== undefined && due ? <PaymentSheet {...payment} version={paying} close={() => pay(undefined)} /> : null}
+        ? <SplitSheet {...{ checkout, table, board }} partyId={groupId} seen={dividing} locked={divideLocked} photos={sizing.photos} close={() => divide(undefined)} done={done} /> : null}
+      {paying !== undefined && due ? <PaymentSheet {...payment} version={paying} close={() => pay(undefined)} later={takeaway ? leave : undefined} done={done} /> : null}
+      {collecting && handover ? <PickupSheet table={table} disabled={waits} confirm={() => void collect()} close={() => setCollecting(false)} /> : null}
       {relocating && relocatable(table, board) ? <MoveSheet {...relocation} close={() => relocate(false)} /> : null}
       {shown?.kind === 'guests' && setSeats && !finished
         ? <GuestSheet {...seats} asked={shown.count} max={free ? table.seats : table.seats - table.guests + seated} change={setSeats} close={() => ask()} /> : null}
@@ -378,16 +417,16 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   const ticketDetails = (
     <>
       {serving.map(ticket => (
-        <BonCard key={ticket.id} beside={beside} photos={sizing.photos} board={board} ticket={ticket} status="Fertig" tone="positive" action={
+        <BonCard key={ticket.id} beside={beside} photos={sizing.photos} board={board} ticket={ticket} status="Fertig" tone="positive" action={takeaway ? null : (
           <Button title="Serviert" size="xs" disabled={disabled}
             onPress={() => { if (settled()) void client.send(table, { kind: 'serve', ticketId: ticket.id }); }} />
-        } />
+        )} />
       ))}
       {sent.length ? <Txt variant="caption" weight="semibold" tone="secondary">Gesendete Bons</Txt> : null}
       {sent.map(ticket => (
         <BonCard key={ticket.id} beside={beside} photos={sizing.photos} board={board} ticket={ticket} tone={ticket.status === 'served' ? 'neutral' : 'attention'}
           status={ticket.status === 'served' ? 'Serviert' : board.teamOperations ? 'Gesendet' : 'In Arbeit'}
-          action={board.teamOperations && !paid && ticket.status === 'queued' ? (
+          action={board.teamOperations && (!paid || takeaway) && ticket.status === 'queued' ? (
             <Button title="Fertig melden" size="xs" variant="secondary" disabled={disabled || checkout?.blocked}
               onPress={() => { if (settled()) void client.send(table, { kind: 'ready', ticketId: ticket.id }); }} />
           ) : null} />
@@ -411,8 +450,8 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
         <>
           {/* Nach mehreren Teilzahlungen nennt der letzte Beleg nur den Rest. Dann zählt die Summe unten. */}
           {parts.length > 1 ? null : <ReceiptSummary receipt={paid} />}
-          <Txt variant="caption" tone="secondary">{clearable ? 'Testzahlung abgeschlossen. Bitte nach dem Abschied der Gäste den Tisch abräumen.'
-            : 'Testzahlung abgeschlossen. Die anderen Gruppen bleiben getrennt.'}</Txt>
+          {takeaway ? null : <Txt variant="caption" tone="secondary">{clearable ? 'Testzahlung abgeschlossen. Bitte nach dem Abschied der Gäste den Tisch abräumen.'
+            : 'Testzahlung abgeschlossen. Die anderen Gruppen bleiben getrennt.'}</Txt>}
         </>
       ) : due ? (
         <CompactRow key={groupId} flat={beside} size={stacked} keys={divisible}>
@@ -437,7 +476,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   );
   const closeGroup = closable
     ? <Button title="Gruppe abschließen" size="sm" variant="quiet" disabled={groupProps.disabled} onPress={() => ask({ kind: 'close', version: table.version })} /> : null;
-  const clear = free ? null : board.teamOperations ? (
+  const clear = free || starting ? null : board.teamOperations ? (
     <VisitEnd key={groupId} {...visit} beside={beside} settled={settled} begin={ending => ask({ kind: 'end', ending })} closeGroup={closeGroup}
       clear={clearable ? () => setClearing(table.version) : undefined} />
   ) : closeGroup ?? (clearable ? (
@@ -446,10 +485,11 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   ) : null);
   if (finished) return (
     <>
-      <SharedFrame key="order" {...frame} tools={groups} footer={orderBar}>
+      <SharedFrame key="order" {...frame} tools={groups} footer={orderBar ?? handover}>
         <View style={[look.stack, { width: '100%', maxWidth: 620, alignSelf: 'center' }]}>
-          {groupId ? <Txt variant="headline">{[groupName, paid ? 'Bezahlt' : 'Ohne Bestellung abgeschlossen'].filter(Boolean).join(' · ')}</Txt> : null}
-          {groupId && hasDraft() ? <Banner tone="attention">Bitte vor dem Abräumen die offenen Entwürfe prüfen.</Banner> : null}
+          {takeaway ? <Txt variant="headline">{takeawayState(table, board, paid).label}</Txt>
+            : groupId ? <Txt variant="headline">{[groupName, paid ? 'Bezahlt' : 'Ohne Bestellung abgeschlossen'].filter(Boolean).join(' · ')}</Txt> : null}
+          {groupId && hasDraft() ? <Banner tone="attention">{takeaway ? 'Hier ist schon bezahlt. Der Entwurf wurde nicht gesendet, dafür beginnt eine neue Bestellung.' : 'Bitte vor dem Abräumen die offenen Entwürfe prüfen.'}</Banner> : null}
           {tickets}
           {clear}
         </View>
@@ -457,20 +497,24 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
       {sheets}
     </>
   );
-  const seatCount = <GuestCount {...seats} short={short} capsule={split} ask={setSeats ? () => ask({ kind: 'guests', count: seats.count }) : undefined} />;
-  const addParty = groupProps ? <PartyAdd {...groupProps} capsule={split} open={() => ask({ kind: 'party', version: table.version })} /> : null;
+  const nameField = starting ? <TakeawayName client={client} table={table} disabled={locked} bare={!split} /> : null;
+  const seatCount = takeaway ? nameField ?? <Txt variant="callout" weight="semibold" style={styles.lone}>Ohne Artikel</Txt> : <GuestCount {...seats} short={short} capsule={split} ask={setSeats ? () => ask({ kind: 'guests', count: seats.count }) : undefined} />;
+  const addParty = groupProps && !takeaway ? <PartyAdd {...groupProps} capsule={split} open={() => ask({ kind: 'party', version: table.version })} /> : null;
   const moveButton = (look?: 'icon' | 'capsule') => relocatable(table, board)
     ? <MoveButton look={look} disabled={relocation.disabled} start={() => relocate(true)} /> : null;
   const side = split ? (
     <>
       <View style={[styles.between, styles.sideHead]}>
         <Txt variant="title" accessibilityRole="header">{groupName ? 'Bestellung · ' + groupName : 'Bestellung'}</Txt>
-        <View style={styles.row}>
-          {seatCount}
-          {addParty}
-          {moveButton('capsule')}
-        </View>
+        {takeaway ? null : (
+          <View style={styles.row}>
+            {seatCount}
+            {addParty}
+            {moveButton('capsule')}
+          </View>
+        )}
       </View>
+      {nameField}
       {draftLines ?? (due ? null : <Txt variant="callout" tone="secondary">{free ? 'Noch frei. Der erste Artikel öffnet den Tisch.' : catalog && catalog.overview ? 'Öffne einen Ordner, um Artikel zur Bestellung hinzuzufügen.'
         : 'Tippe einen Artikel an, um ihn zur Bestellung hinzuzufügen.'}</Txt>)}
       {tickets}
@@ -484,7 +528,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
     return true;
   };
   const actions = {
-    options, lines, disabled: disabled && !free,
+    options, lines, disabled: locked && !free,
     choose(item: OrderItem) {
       if (ready()) select(startSelection(item));
     },
@@ -500,19 +544,19 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
     <>
       {ticketDetails}
       {parts.length ? <PaidParts key={'parts-' + groupId} receipts={parts} /> : null}
-      <View style={[styles.row, styles.wrap]}>{seatCount}{addParty}{moveButton()}</View>
+      {takeaway ? null : <View style={[styles.row, styles.wrap]}>{seatCount}{addParty}{moveButton()}</View>}
     </>
   ) : null;
   const summary = single ? (
     <TableSummary guests={seatCount} orders={orders} board={board} paid={paidFor(parts)} expanded={!!bons} toggle={() => expand(!expanded)}
-      divides={divisible} wraps={!!board.moveTable && !free && !orders.length}
+      divides={divisible} wraps={!!board.moveTable && !free && !takeaway && !orders.length}
       hint={!due ? undefined : !board.testCheckout || !checkout ? 'Kassieren noch nicht verfügbar' : quantity ? 'Erst Entwurf senden' : undefined}
       end={body => (
         <>
           {due ? <TestPayment key={groupId} {...payButton}>{body}</TestPayment> : body}
           {orders.length ? divideButton && !due ? <View style={[rows.keys, rows.keysBeside]}>{divideButton}</View> : null
             : free ? <Txt variant="caption" tone="secondary" style={styles.phase}>{openingText[opening.phase]}</Txt>
-            : <View style={styles.second}>{addParty}{moveButton('icon')}</View>}
+            : takeaway ? null : <View style={styles.second}>{addParty}{moveButton('icon')}</View>}
         </>
       )} />
   ) : null;
@@ -703,6 +747,7 @@ const styles = StyleSheet.create({
   sideHead: { minHeight: sidePanel.head, rowGap: space.xs },
   hint: { marginBottom: space.xxs },
   phase: { paddingRight: space.xs },
+  lone: { paddingLeft: 10 },
   disclosure: { minHeight: touchTarget, justifyContent: 'center', paddingVertical: space.xxs, paddingHorizontal: space.sm, borderRadius: radius.md },
   disclosurePressed: { backgroundColor: color.neutralSoft },
   bon: { paddingHorizontal: space.sm, borderRadius: radius.sm + 2 },
