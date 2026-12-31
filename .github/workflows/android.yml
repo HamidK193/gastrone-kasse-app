@@ -1,0 +1,88 @@
+# Baut die Kasse als App Bundle für Google Play. Start nur von Hand, „nummer“ ist der Versionscode.
+# Secrets: KASSE_ORIGIN, ANDROID_UPLOAD_KEYSTORE_BASE64, ANDROID_UPLOAD_KEYSTORE_PASSWORD (PKCS12, Alias „upload“), PAKET_PASSWORT.
+name: Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      nummer:
+        description: Versionscode
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android
+  cancel-in-progress: false
+
+jobs:
+  paket:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NUMMER: ${{ inputs.nummer }}
+      EXPO_NO_TELEMETRY: '1'
+    defaults:
+      run:
+        working-directory: apps/expo-pos
+    steps:
+      - name: Quellstand holen
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Node einrichten
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.23.0'
+          cache: npm
+          cache-dependency-path: apps/expo-pos/package-lock.json
+
+      - name: Pakete installieren
+        run: npm ci --no-audit --no-fund
+
+      - name: Nummer, Update-Kanal und Adresse setzen
+        env:
+          KASSE_ORIGIN: ${{ secrets.KASSE_ORIGIN }}
+        run: node ../../tools/vorbereiten.mjs android
+
+      - name: Android-Projekt erzeugen
+        run: |
+          npx expo prebuild --platform android --no-install
+          grep -q 'expo-channel-name' android/app/src/main/AndroidManifest.xml
+
+      - name: Bauen
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.p12"
+          cd android
+          ./gradlew --no-daemon bundleRelease \
+            -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
+            "-Pandroid.injected.signing.store.file=$RUNNER_TEMP/upload.p12" \
+            "-Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD" \
+            "-Pandroid.injected.signing.key.alias=upload" \
+            "-Pandroid.injected.signing.key.password=$KEYSTORE_PASSWORD"
+
+      - name: Paket verschlüsseln
+        env:
+          PAKET_PASSWORT: ${{ secrets.PAKET_PASSWORT }}
+        run: |
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PAKET_PASSWORT \
+            -in android/app/build/outputs/bundle/release/app-release.aab -out "$RUNNER_TEMP/kasse.aab.enc"
+
+      - name: Schlüssel entfernen
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.p12"
+
+      - name: Paket ablegen
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kasse-android-${{ inputs.nummer }}
+          path: ${{ runner.temp }}/kasse.aab.enc
+          retention-days: 3
+          if-no-files-found: error

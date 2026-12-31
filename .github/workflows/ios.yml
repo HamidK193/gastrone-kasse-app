@@ -1,0 +1,99 @@
+# Baut die Kasse für TestFlight. Start nur von Hand, „nummer“ ist die Build-Nummer bei Apple.
+# Secrets: KASSE_ORIGIN, IOS_P12_BASE64, IOS_P12_PASSWORT, IOS_PROFIL_BASE64, PAKET_PASSWORT.
+# Das fertige Paket liegt verschlüsselt als Artefakt bereit. Das Hochladen zu Apple passiert nicht hier.
+name: iPhone und iPad
+
+on:
+  workflow_dispatch:
+    inputs:
+      nummer:
+        description: Build-Nummer
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios
+  cancel-in-progress: false
+
+jobs:
+  paket:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      NUMMER: ${{ inputs.nummer }}
+      EXPO_NO_TELEMETRY: '1'
+    defaults:
+      run:
+        working-directory: apps/expo-pos
+    steps:
+      - name: Quellstand holen
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Xcode wählen
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          pod --version
+
+      - name: Node einrichten
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.23.0'
+          cache: npm
+          cache-dependency-path: apps/expo-pos/package-lock.json
+
+      - name: Pakete installieren
+        run: npm ci --no-audit --no-fund
+
+      - name: Nummer, Update-Kanal und Adresse setzen
+        env:
+          KASSE_ORIGIN: ${{ secrets.KASSE_ORIGIN }}
+        run: node ../../tools/vorbereiten.mjs ios
+
+      - name: iOS-Projekt erzeugen
+        run: |
+          npx expo prebuild --platform ios --no-install
+          grep -q 'expo-channel-name' ios/*/Supporting/Expo.plist
+          cd ios && pod install
+
+      - name: Signatur einrichten
+        env:
+          P12: ${{ secrets.IOS_P12_BASE64 }}
+          P12_PASSWORT: ${{ secrets.IOS_P12_PASSWORT }}
+          PROFIL: ${{ secrets.IOS_PROFIL_BASE64 }}
+        run: bash ../../tools/ios-signatur.sh
+
+      - name: Bauen
+        run: |
+          set -o pipefail
+          cd ios
+          xcodebuild archive -workspace "$SCHEMA.xcworkspace" -scheme "$SCHEMA" -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/kasse.xcarchive" \
+            > "$RUNNER_TEMP/bauen.log" 2>&1 || { grep -E 'error:|FAILED|fatal' "$RUNNER_TEMP/bauen.log" | sort -u | head -60; tail -60 "$RUNNER_TEMP/bauen.log"; exit 1; }
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/kasse.xcarchive" -exportPath "$RUNNER_TEMP/paket" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist"
+
+      - name: Paket prüfen und verschlüsseln
+        env:
+          PAKET_PASSWORT: ${{ secrets.PAKET_PASSWORT }}
+          KASSE_ORIGIN: ${{ secrets.KASSE_ORIGIN }}
+        run: bash ../../tools/ios-pruefen.sh
+
+      - name: Signatur entfernen
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/kasse.keychain-db" || true
+          rm -f "$RUNNER_TEMP/kasse.p12" "$RUNNER_TEMP/kasse.mobileprovision"
+
+      - name: Paket ablegen
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kasse-ios-${{ inputs.nummer }}
+          path: ${{ runner.temp }}/kasse.ipa.enc
+          retention-days: 3
+          if-no-files-found: error

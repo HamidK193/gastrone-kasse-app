@@ -1,0 +1,7 @@
+Copyright (c) 2026 GastrOne. Alle Rechte vorbehalten.
+
+Der Quellcode ist einsehbar, damit die App auf GitHub gebaut werden kann. Nutzung, Vervielfältigung, Bearbeitung und
+Weitergabe sind ohne schriftliche Erlaubnis nicht gestattet.
+
+Bausteine Dritter stehen unter ihren eigenen Lizenzen, siehe apps/expo-pos/package-lock.json. Das Grundgerüst in
+apps/expo-pos stammt aus der Expo-Vorlage (MIT, Copyright (c) 2015-present 650 Industries, Inc.), siehe LICENSE-expo.
