@@ -12,6 +12,8 @@ import { pilot } from './pilot';
 import { SharedFrame, type ShiftView } from './shared-frame';
 import { currentTable, sameVisit, sortedTables, stationName, tableState, type SortMode, type Workstation } from './shared-order';
 import { ServiceTable } from './shared-service';
+import { chargeName, chargeWord } from './cafe-card';
+import { UnresolvedRow } from './cafe-card-view';
 import { deskOf } from './cafe-desk';
 import { tableSize, tabletWidth, toolRow, touchTarget } from './cafe-density';
 import { CafeGrid } from './cafe-layout';
@@ -207,6 +209,9 @@ export function Service({ view, board, tasks = false, home = 0, first }: Props &
       footer={phone && start ? <View style={styles.foot}>{size.bar}{start}</View> : size.bar}>
       {filter ? <ActivityStrip board={board} view={view} open={open} pay={table => open(table, table.version)} serve={strip} idle="Nichts servierbereit, niemand wartet lange" /> : null}
       <PreviousDrafts view={view} board={board} />
+      {filter ? view.cafe?.checkout?.device?.unresolved.map(entry => (
+        <UnresolvedRow key={entry.key} entry={entry} open={() => { if (sheetSettled()) view.cafe?.checkout?.device?.inspect(entry); }} />
+      )) : null}
       <View style={styles.tools}>
         {filter ? (
           <View style={styles.filters} accessibilityLabel="Bereich wählen">
@@ -276,7 +281,7 @@ export function Service({ view, board, tasks = false, home = 0, first }: Props &
               accessibilityLabel={`${title}, ${taskLabel ?? label}${amount ? ', ' + amount : ''}, ${table.room}, ${capacity}${groups}${draft ? ', Entwurf' : ''}${minutes === undefined ? '' : `, seit ${minutes} Min.`}`}
             >
               <TableFace name={title} width={width} size={tile} tone={tone} tint={tint} amount={amount} minutes={minutes} draft={draft}
-                status={label === 'Übernehmen' ? 'Gäste da' : taskLabel && label === 'Offen' ? 'In Arbeit' : label}
+                status={table.card && label === chargeName(table.card) ? chargeWord(table.card) : label === 'Übernehmen' ? 'Gäste da' : taskLabel && label === 'Offen' ? 'In Arbeit' : label}
                 stations={stationStatus ? stationsOf(table, stationStatus) : undefined} detail={capacity} guests={vacant ? undefined : table.guests} />
             </Tile>
           );

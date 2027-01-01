@@ -4,6 +4,7 @@ import type { Board, SharedTable, Ticket, TicketConfirmation } from '../../../..
 import { lineName, lineOptions } from '../../../../packages/shift/order-options';
 import { partlyPaid, tableParties } from '../../../../packages/shift/parties';
 import { Banner, Button, Card, Field, ListGroup, ListRow, Sheet, Txt, space } from './design/index';
+import { chargeAt } from './cafe-checkout';
 import type { TaskSize } from './cafe-density';
 import { microOf, rows } from './cafe-rows';
 import { placeName } from './place';
@@ -46,7 +47,7 @@ function endingOf({ table, view, orders, paid }: Visit) {
   /** Bezahltes bleibt stehen: Der ganze Bon geht nur ohne Teilzahlung, sonst nur seine unbezahlten Positionen. */
   const cancellable = orders.filter(row => !partlyPaid(row) || row.lines.some(line => !line.paid));
   return {
-    cancellable, disabled: view.state.status !== 'online' || !!checkout?.blocked,
+    cancellable, disabled: view.state.status !== 'online' || !!checkout?.blocked || !!chargeAt(table, checkout),
     canCancel: !paid && !table.testReceipt && cancellable.length > 0,
     empty: !table.tickets.length && !table.testReceipt && !paid
       && !tableParties(table).some(p => p.testReceipt || p.partReceipts?.length || checkout?.receipt(table.visitId, p.id)),

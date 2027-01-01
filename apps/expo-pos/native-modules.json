@@ -35,5 +35,8 @@
     "react-native-screens": "4.30.0",
     "react-native-svg": "15.16.0",
     "react-native-worklets": "0.13.0"
+  },
+  "newerIphones": {
+    "@stripe/stripe-terminal-react-native": "6.2.0"
   }
 }

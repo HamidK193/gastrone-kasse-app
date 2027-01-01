@@ -76,7 +76,7 @@ export function SaleView({ board, view, sales, state }: SaleProps) {
   function scan(code: string) {
     const repeated = last.repeated(code);
     const fail = (reason: NonNullable<typeof refused>) => { haptic.error(); refuse(reason); };
-    if (pending || payment || selection || parking || other) return fail({ text: 'Gescannt, aber nichts hinzugefügt. Bitte erst das offene Blatt schließen.' });
+    if (pending || payment || selection || parking || other || state.verdict) return fail({ text: 'Gescannt, aber nichts hinzugefügt. Bitte erst das offene Blatt schließen.' });
     const result = decide(code, board.products, repeated);
     if (result.kind === 'unknown') return fail({ codes: [...new Set([...(refused && 'codes' in refused ? refused.codes : []), code])] });
     if (!('product' in result)) return fail({ text: scanHint[result.kind] });
@@ -119,7 +119,7 @@ export function SaleView({ board, view, sales, state }: SaleProps) {
     if (!payment || total === null) return;
     const { tipCents, paid, ready: covered } = tender(total, payment);
     if (covered && online && tipCents !== undefined && paid !== undefined) {
-      sales.pay(board, { method: payment.method, tipCents, givenCents: paid, device: !!board.card && !payment.manual });
+      sales.pay(board, { method: payment.method, tipCents, givenCents: paid, device: !!sales.device(board) && !payment.manual });
     }
   }
   const now = () => new Date().toISOString();
@@ -146,13 +146,13 @@ export function SaleView({ board, view, sales, state }: SaleProps) {
     // Ohne klare Antwort übernimmt der Hinweis neben der Navigation. Zwei Blätter zugleich gibt es nie.
     payment && sending && !state.unclear && pending.kind === 'verkauf' && !cardSale(pending) ? (
       <PaySheet total={pending.command.totalCents} mode={pending.command.serviceMode} online={online} sending failure=""
-        serve={() => {}} payment={payment} change={setPayment} confirm={() => {}} close={() => {}} card={board.card} />
+        serve={() => {}} payment={payment} change={setPayment} confirm={() => {}} close={() => {}} card={sales.device(board)} venue={board.venue} />
     ) : null
-  ) : other ? (
-    <UnresolvedSheet key={other.key} sales={sales} other={other} online={online} card={board.card} close={leave(() => sales.inspect(null))} />
+  ) : state.verdict ? null : other ? (
+    <UnresolvedSheet key={other.key} cards={sales} other={other} online={online} card={board.card} close={leave(() => sales.inspect(null))} />
   ) : payment && total !== null ? (
     <PaySheet total={total} mode={serviceMode} serve={mode => sales.serve(mode)} online={online} sending={false} failure={failure}
-      card={board.card} payment={payment} change={setPayment} confirm={pay} close={leave(() => { setPayment(undefined); sales.dismiss(); })} />
+      card={sales.device(board)} prepare={sales.preparing(board)} venue={board.venue} payment={payment} change={setPayment} confirm={pay} close={leave(() => { setPayment(undefined); sales.dismiss(); })} />
   ) : selection && selected ? (
     <OptionsSheet item={selected} selection={selection} lines={lines} disabled={false} limit={maxSaleQuantity} noteLabel="Notiz" photos={sizing.photos}
       onChange={select} onCancel={() => select(undefined)}

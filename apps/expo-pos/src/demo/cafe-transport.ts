@@ -1,14 +1,16 @@
-import type { CardPayment, CardState, Reply, SaleCommand, SaleReceipts, SaleResult, TestCheckout, TestCheckoutResult } from '../../../../packages/shift/live';
-import type { CashResult, ClosingCheckResult, ClosingResult, ClosingState } from '../../../../packages/shift/types';
+import type { CardPayment, CardState, CheckoutCardPayment, Reply, SaleCommand, SaleReceipts, SaleResult, TestCheckout, TestCheckoutResult } from '../../../../packages/shift/live';
+import type { CashResult, ClosingCheckResult, ClosingResult, ClosingState, PhoneLink } from '../../../../packages/shift/types';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomValues } from 'expo-crypto';
 import { Platform } from 'react-native';
 import {
-  configures, Declined, deviceCopy, Missing, secret, selectable, workingCopy, workstation, type CafeConnection, type CafeRole, type Credentials,
+  configures, Declined, deviceCopy, Missing, NotNow, secret, selectable, workingCopy, workstation, type CafeConnection, type CafeRole, type Credentials,
   type Login, type ManageResult, type MenuCommand, type MenuState, type Settings, type SettingsLink, type StorageIO, type Way,
 } from './cafe-protocol';
 import { rememberBrand } from './cafe-brand';
-import type { CardLink } from './cafe-card';
+import type { AnyPayment, CardLink } from './cafe-card';
+import { phone } from './cafe-phone-host';
+import { TableCards, type TableCardLink } from './cafe-table-card';
 import { SaleClient, type SaleLink } from './cafe-sale';
 import { completeClosing, completeEntry, completeFigures, completeState } from './cafe-closing-replies';
 import type { TillLink, TillPending } from './cafe-till';
@@ -66,26 +68,33 @@ const completeReceipt = (receipt: SaleReceipts['receipts'][number] | undefined) 
   !!receipt?.id && Number.isSafeInteger(receipt.number) && Number.isSafeInteger(receipt.totalCents) && Number.isSafeInteger(receipt.tipCents)
   && Array.isArray(receipt.lines) && Array.isArray(receipt.payments);
 const cardStates: Record<CardState, true> = { angefordert: true, 'am-geraet': true, genehmigt: true, abgelehnt: true, unklar: true };
+const completeCheckout = (result: TestCheckoutResult | undefined, key: string) => result?.key === key && typeof result.ok === 'boolean' && (result.ok
+  ? !!result.receipt?.number && Number.isSafeInteger(result.receipt.totalCents) && Number.isSafeInteger(result.receipt.tipCents)
+  : typeof result.message === 'string');
 /** Ein Stand ohne Beleg ist vollständig, ein Beleg mit Lücken nicht. „Abgelehnt“ gilt nur ohne Beleg. */
-function completeCard(payment: CardPayment | undefined, key: string) {
+function completeCard<P extends AnyPayment>(payment: P | undefined, key: string, complete: (result: NonNullable<P['result']>) => boolean) {
   const { result } = payment ?? {};
   return payment?.key === key && Object.hasOwn(cardStates, payment.state) && Number.isSafeInteger(payment.amountCents)
-    && (!result || (result.key === key && (result.ok === true ? payment.state === 'genehmigt' && completeReceipt(result.receipt) : typeof result.message === 'string')));
+    && (!result || (result.key === key && (!result.ok || payment.state === 'genehmigt') && complete(result)));
 }
-
+const completeSale = (result: SaleResult) => result.ok === true ? completeReceipt(result.receipt) : result.ok === false && typeof result.message === 'string';
 /**
  * Direktverkauf je Standort, solange die App läuft. Auch die späte Antwort einer früheren Anmeldung trifft so den aktuellen
  * Stand und überschreibt ihn nie. Ein anderer Standort am selben Gerät hat seinen eigenen und sendet diesen nicht.
  */
 const counters = new Map<string, SaleClient>();
+/** Ebenso die Kartenzahlung an Tisch und Mitnahme. */
+const tills = new Map<string, TableCards>();
 
 export function cafeApi() {
   if (!cafeMode) throw new AccessError('Standortzugang nicht verfügbar.');
   type Session = { token: string; expired: boolean };
-  type CardPath = 'verkauf/karte/stand' | 'verkauf/karte/abbruch' | 'verkauf/karte/simulation';
+  type CardStart = 'verkauf/karte' | 'checkout/karte';
+  type CardPath = CardStart | `${CardStart}/${'stand' | 'abbruch' | 'simulation'}`;
   type TillPath = 'abschluss/stand' | 'abschluss/pruefen' | 'abschluss' | 'kassenbuch';
   type Path = 'login' | 'join' | 'shift' | 'manage' | 'leave' | 'logout' | 'checkout' | 'sortiment' | 'sortiment/bild' | 'sortiment/artikel'
-    | 'verkauf' | 'verkauf/storno' | 'verkauf/belege' | 'verkauf/karte' | CardPath | TillPath | `verwaltung/${Way}`;
+    | 'verkauf' | 'verkauf/storno' | 'verkauf/belege' | CardPath | 'karte/verbindung' | TillPath | `verwaltung/${Way}`;
+  const isCard = (path: Path) => path.startsWith('verkauf/karte') || path.startsWith('checkout/karte');
   /** Wann der Kassendienst eine Anmeldung ausgestellt hat. Er vergisst sie nach fünf Minuten und antwortet dann wie bei einer falschen PIN. */
   const issued = new Map<string, number>();
   const outdatedLogin = (login: string) => Date.now() - (issued.get(login) ?? Date.now()) >= loginLife;
@@ -100,6 +109,7 @@ export function cafeApi() {
         signal: abort.signal, headers, body: JSON.stringify(body),
       });
       const settings = path.startsWith('verwaltung/'), till = path.startsWith('abschluss') || path === 'kassenbuch';
+      if (path === 'karte/verbindung' && (response.status === 429 || response.status === 503)) throw new NotNow('Der Zahlungsdienst antwortet gerade nicht.');
       if (response.status === 429) {
         // Gezählt werden falsche PINs. Bis zur Sperre und danach ist nichts geändert.
         if (settings) throw new Declined(tooManyPins);
@@ -116,16 +126,19 @@ export function cafeApi() {
       }
       // Kartenzahlung: Nur 404 mit Begründung heißt, dass der Auftrag nie ankam, und nur 400 auf den Auftrag selbst, dass er nicht
       // angenommen ist. Jeder andere Fehler sagt nichts über die Zahlung, auch 404 von einem Dienst, der diese Wege nicht kennt.
-      if (path.startsWith('verkauf/karte') && !response.ok) {
-        const asked = path !== 'verkauf/karte';
+      const card = isCard(path);
+      if (card && !response.ok) {
+        const asked = !path.endsWith('/karte');
         if (asked && response.status === 404 && await explanation(response)) return null as T;
         if (response.status === 409) throw new AccessError('Der Kassendienst kann diesen Vorgang gerade nicht zuordnen.');
         if (asked || response.status !== 400) throw new AccessError('Der Kassendienst antwortet gerade nicht.');
       }
-      if (path.startsWith('verkauf') && response.status === 400) {
+      if ((card || path.startsWith('verkauf')) && response.status === 400) {
         throw new Declined(path === 'verkauf/belege' ? 'Die Belege lassen sich gerade nicht laden.'
           : 'Der Kassendienst hat die Angaben nicht angenommen.');
       }
+      // Dieser Standort liest keine Karten am iPhone, oder der Kassendienst kennt den Weg noch nicht.
+      if (path === 'karte/verbindung' && (response.status === 400 || response.status === 404 || response.status === 409)) throw new Declined('Kein Zugang zum Zahlungsdienst.');
       if (response.status === 403 || response.status === 400) {
         if (path === 'join') {
           const { login, pin } = body as { login: string; pin: string };
@@ -138,7 +151,7 @@ export function cafeApi() {
       return await response.json();
     } catch (error) {
       if (error instanceof AccessError || error instanceof Declined || error instanceof Missing) throw error;
-      if (path.startsWith('verkauf/karte')) throw new AccessError('Die Kasse ist gerade nicht erreichbar und fragt gleich noch einmal nach.');
+      if (isCard(path)) throw new AccessError('Die Kasse ist gerade nicht erreichbar und fragt gleich noch einmal nach.');
       throw new AccessError('Kasse nicht erreichbar. Prüfe deine Internetverbindung und versuche es erneut. Vielleicht ist die Kasse auch gerade aus.');
     } finally { clearTimeout(timeout); }
   }
@@ -188,21 +201,34 @@ export function cafeApi() {
       }
       return result;
     }
-    async function ask(path: 'verkauf/karte' | CardPath, body: SaleCommand | { key: string; outcome?: string }) {
-      if (!person || shared || session.expired) throw new AccessError('Bitte zuerst persönlich anmelden.');
-      const payment = await post<CardPayment | null>(path, body, session, path === 'verkauf/karte' ? 10000 : 5000);
-      if (payment !== null && !completeCard(payment, body.key)) throw new AccessError('Die Antwort des Kassendienstes war unvollständig.');
-      return payment;
-    }
-    const card: CardLink = {
-      async start(command) {
-        const payment = await ask('verkauf/karte', command);
-        if (!payment) throw new AccessError('Die Antwort des Kassendienstes war unvollständig.');
+    /** Dieselben vier Wege unter `path`, im Direktverkauf und am Tisch. */
+    function cardLink<C extends { key: string }, P extends AnyPayment>(path: CardStart, complete: (result: NonNullable<P['result']>) => boolean): CardLink<C, P> {
+      async function ask(path: CardPath, body: { key: string }, patience = 5000) {
+        if (!person || shared || session.expired) throw new AccessError('Bitte zuerst persönlich anmelden.');
+        const payment = await post<P | null>(path, body, session, patience);
+        if (payment !== null && !completeCard(payment, body.key, complete)) throw new AccessError('Die Antwort des Kassendienstes war unvollständig.');
         return payment;
-      },
-      state: key => ask('verkauf/karte/stand', { key }), cancel: key => ask('verkauf/karte/abbruch', { key }),
-      simulate: (key, outcome) => ask('verkauf/karte/simulation', { key, outcome }),
-    };
+      }
+      return {
+        async start(command) {
+          const payment = await ask(path, command, 10000);
+          if (!payment) throw new AccessError('Die Antwort des Kassendienstes war unvollständig.');
+          return payment;
+        },
+        state: key => ask(`${path}/stand`, { key }), cancel: key => ask(`${path}/abbruch`, { key }),
+        simulate: (key, outcome) => ask(`${path}/simulation`, { key, outcome } as { key: string }),
+      };
+    }
+    const card: CardLink = cardLink<SaleCommand, CardPayment>('verkauf/karte', completeSale);
+    const tableCard: TableCardLink = cardLink<TestCheckout, CheckoutCardPayment>('checkout/karte', result => completeCheckout(result, result.key));
+    /** Zugang für den Zahlungsbaustein im iPhone. Er geht nur an ihn weiter und wird nirgends abgelegt. */
+    async function phoneLink() {
+      if (session.expired) throw new AccessError('Bitte zuerst persönlich anmelden.');
+      const access = await post<PhoneLink>('karte/verbindung', {}, session);
+      if (![access?.secret, access?.location].every(part => typeof part === 'string' && part)) throw new AccessError('Die Antwort des Kassendienstes war unvollständig.');
+      return access;
+    }
+    if (person && !shared) phone?.serve({ place: scope, link: phoneLink });
     const link: SaleLink = {
       card,
       sell: command => book('verkauf', command), reverse: command => book('verkauf/storno', command),
@@ -320,17 +346,22 @@ export function cafeApi() {
       close: command => settle('closing', command, async () => (await decide<ClosingResult>('abschluss', command, reply => completeClosing(reply.closing))).closing),
       book: command => settle('cash', command, async () => (await decide<CashResult>('kassenbuch', command, reply => completeEntry(reply.entry))).entry),
     };
-    const sales = counters.get(scope) ?? new SaleClient({ store: await deviceCopy(storage, 'gastrone.cafe.verkauf.' + scope), id, ...link });
+    const sales = counters.get(scope) ?? new SaleClient({ store: await deviceCopy(storage, 'gastrone.cafe.verkauf.' + scope), id, phone, ...link });
     counters.set(scope, sales);
     sales.link(link);
+    const cards = tills.get(scope) ?? new TableCards({ store: await deviceCopy(storage, 'gastrone.cafe.karte.' + scope), id, phone });
+    tills.set(scope, cards);
+    cards.link(tableCard);
+    /** Wer an Tisch und Mitnahme kassiert. Nur dort gibt es etwas zu klären, bevor jemand geht. */
+    const cashier = () => !!person && !shared && (teamOperations || role === 'service' || role === 'inhaber');
     return {
       get account() { return known; },
       ...(person && !shared && configures(role) ? { settings } : null),
       ...(person && !shared ? { till } : null),
-      plan: account.plan, sales, desk, role, profile, name: person?.name, profileId: person?.id, shared, pending, expired: () => session.expired,
+      plan: account.plan, sales, cards, desk, role, profile, name: person?.name, profileId: person?.id, shared, pending, expired: () => session.expired,
       get checkoutPending() { return checkoutPending; },
       async checkout(command) {
-        if (!person || shared || (!teamOperations && role !== 'service' && role !== 'inhaber') || submitting || session.expired ||
+        if (!cashier() || submitting || session.expired ||
           (checkoutPending && JSON.stringify(checkoutPending) !== JSON.stringify(command))) {
           throw new AccessError('Bitte zuerst die offene Testzahlung prüfen.');
         }
@@ -340,9 +371,7 @@ export function cafeApi() {
           await storage.put(checkoutKey, JSON.stringify(command));
           checkoutPending = command;
           const result = await post<TestCheckoutResult>('checkout', command, session);
-          if (result?.key !== command.key || typeof result.ok !== 'boolean' || (result.ok
-            ? !result.receipt?.number || !Number.isSafeInteger(result.receipt.totalCents) || !Number.isSafeInteger(result.receipt.tipCents)
-            : typeof result.message !== 'string')) throw new AccessError('Bestätigung fehlt.');
+          if (!completeCheckout(result, command.key)) throw new AccessError('Bestätigung fehlt.');
           await storage.put(checkoutKey, 'null');
           checkoutPending = null;
           return result;
@@ -352,10 +381,11 @@ export function cafeApi() {
         await transport.flush();
         await desk.flush();
         await sales.flush();
+        await cards.flush();
         // Nach abgelaufener Anmeldung bleibt ein offener Vorgang auf dem Gerät und geht nach der nächsten Anmeldung hinaus.
         if (session.expired || !person) return;
         if (checkoutPending || submitting) throw new AccessError('Bitte zuerst die offene Testzahlung prüfen.');
-        if (sales.getSnapshot().pending) throw new AccessError('Bitte zuerst den offenen Vorgang bestätigen lassen.');
+        if (sales.getSnapshot().pending || (cashier() && cards.getSnapshot().pending)) throw new AccessError('Bitte zuerst den offenen Vorgang bestätigen lassen.');
         // Wer sich danach anmeldet, beginnt mit dem Verkauf und nicht mit dem Rückgeld der vorigen Person.
         sales.next();
         await sales.flush();

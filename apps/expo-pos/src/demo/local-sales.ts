@@ -1,10 +1,11 @@
 // Direktverkauf der Demo ohne Anmeldung. Belegbuch, Steuersätze und Antworten liegen nur im Arbeitsspeicher und folgen den Regeln
 // des Kassendienstes: gleicher Schlüssel, gleiche Antwort, und ein Storno ist ein eigener Gegenbeleg.
-import type { OrderOption, Product, ReversalCommand, SaleCommand, SaleResult } from '../../../../packages/shift/live';
+import type { CardPayment, OrderOption, Product, ReversalCommand, SaleCommand, SaleResult } from '../../../../packages/shift/live';
 import { optionQuote } from '../../../../packages/shift/order-options';
 import { groupTax, ratesOn } from '../../../../packages/shift/tax';
 import { maxSaleQuantity, receiptNumber, SaleClient, validReason, type Receipt } from './cafe-sale';
 import { markOf, suggestedMarks } from './cafe-tax';
+import { localCard } from './local-card';
 import type { localRegister } from './local-register';
 
 /** Milchgetränke der Beispielkarte. Mit Hafermilch gilt wie am Standort der Satz für Getränke. */
@@ -35,7 +36,8 @@ export function localSales(register: ReturnType<typeof localRegister>) {
     } });
     return receipt;
   }
-  function sale({ lines, serviceMode, method, tipCents, totalCents, catalogRevision }: SaleCommand): Receipt | string {
+  /** Positionen eines Verkaufs oder der Grund, warum er nicht geht. Vor dem Kartengerät gilt dieselbe Prüfung wie vor dem Beleg. */
+  function positionsOf({ lines, serviceMode, tipCents, totalCents, catalogRevision }: SaleCommand): Receipt['lines'] | string {
     const { control, products, catalogGroups = [], catalogRevision: revision, businessDate } = register.board();
     if (!control?.open) return 'Schicht geschlossen.';
     if (catalogRevision !== revision) return 'Das Sortiment wurde geändert. Bitte Artikel und Preise erneut prüfen.';
@@ -55,7 +57,12 @@ export function localSales(register: ReturnType<typeof localRegister>) {
     }
     const total = positions.reduce((sum, { grossCents }) => sum + grossCents, 0);
     if (total < 1 || total !== totalCents || !Number.isSafeInteger(tipCents) || tipCents < 0) return 'Der Betrag weicht ab. Bitte erneut prüfen.';
-    return write({
+    return positions;
+  }
+  function sale(command: SaleCommand): Receipt | string {
+    const { method, tipCents, totalCents } = command;
+    const positions = positionsOf(command);
+    return typeof positions === 'string' ? positions : write({
       kind: 'beleg', totalCents, tipCents, reversesReceiptId: null, lines: positions,
       payments: [{ methodKind: method, methodName: method === 'bar' ? 'Bar' : 'Karte', amountCents: totalCents, tipCents, tipRecipient: tipCents ? 'personal' : null }],
     });
@@ -79,10 +86,18 @@ export function localSales(register: ReturnType<typeof localRegister>) {
     answers.set(key, answer);
     return answer;
   }
+  const sell = (command: SaleCommand) => once(command.key, () => sale(command));
   let stored: string | null = null;
   return new SaleClient({
+    card: localCard<SaleCommand, CardPayment>({
+      check: command => {
+        const positions = positionsOf(command);
+        return typeof positions === 'string' ? positions : command.totalCents + command.tipCents;
+      },
+      book: sell,
+    }),
     store: { read: () => stored, write: value => { stored = value; }, flush: async () => {} }, id: transport.id,
-    sell: command => once(command.key, () => sale(command)), reverse: command => once(command.key, () => reversal(command)),
+    sell, reverse: command => once(command.key, () => reversal(command)),
     receipts: async () => ({ businessDate: register.board().businessDate, receipts }),
   });
 }

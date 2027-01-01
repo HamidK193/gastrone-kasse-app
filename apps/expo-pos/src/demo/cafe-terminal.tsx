@@ -208,6 +208,12 @@ function Workplace({ connection, onLeave }: { connection: CafeConnection; onLeav
   useEffect(() => {
     if (!expired && !failed && !signingOut) return client.start();
   }, [client, expired, failed, signingOut]);
+  // Mit abgelaufener Anmeldung sieht niemand mehr, wofür das iPhone eine Karte liest. Der Versuch bleibt offen und klärt sich nach der nächsten.
+  useEffect(() => {
+    if (!expired) return;
+    connection.sales.rest();
+    connection.cards?.rest();
+  }, [connection, expired]);
   const owner = configures(role);
   const [tab, select] = useState<Tab>(connection.pending && !owner ? 'shift' : own ? 'station' : 'tables');
   /** Station, an der jemand über „Aufgaben“ einspringt. */
@@ -236,7 +242,9 @@ function Workplace({ connection, onLeave }: { connection: CafeConnection; onLeav
   const tables = !shared && (!own || !!board?.teamOperations);
   const large = tab === 'station' ? own : tab === 'tasks' ? helping : undefined;
   const hint = useReadyHint(board, connection.name, counter || !tables || !!large);
-  const payment = useCheckout(connection, state.status === 'online' && !managing && !pending, client.refresh, state.board, client);
+  /** Wer an Tisch und Mitnahme kassiert. */
+  const cashier = !!connection.profileId && !shared && !counter && (role === 'service' || role === 'inhaber' || !!board?.teamOperations);
+  const payment = useCheckout(connection, state.status === 'online' && !managing && !pending, client.refresh, state.board, client, cashier ? connection.cards : undefined);
   const selling = useSales(counter ? connection.sales : undefined, state.status === 'online', client.refresh);
   const serving = !!payment.pending || !!selling?.pending || !!till?.sending || managing || state.status === 'pending' || state.status === 'uncertain';
   const busy = serving || !!pending;
@@ -301,11 +309,11 @@ function Workplace({ connection, onLeave }: { connection: CafeConnection; onLeav
   const notices = (
     <>
       {payment.notice}
-      {counter ? <SaleNotice sales={connection.sales} state={selling} online={state.status === 'online'} card={board?.card} /> : null}
+      {counter ? <SaleNotice sales={connection.sales} state={selling} online={state.status === 'online'} card={board?.card} venue={board?.venue ?? profile.name} /> : null}
       {counter ? <ScanHost /> : null}
     </>
   );
-  const checkout = connection.profileId && !shared && !counter && (role === 'service' || role === 'inhaber' || board?.teamOperations) ? payment.checkout : undefined;
+  const checkout = cashier ? payment.checkout : undefined;
   // Wer Tische bedient oder kassiert, schließt auch ab: Im Café geht irgendwer als Letzter.
   const closes = till && board?.dayClosing && (role === 'service' || manages(role) || owner || board.teamOperations) ? till : undefined;
   const unclosed = closes && board?.unclosedDay ? shortDay(board.unclosedDay) : undefined;

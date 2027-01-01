@@ -75,10 +75,12 @@ function DemoMenu({ plan, close, restart, exit, shift, guide, children }: Props 
 const serviceGuide = [
   'Öffne einen Tisch und bestelle zum Beispiel aus dem Ordner „Kaffee“ einen Cappuccino mit Hafermilch und unter „Essen / Küche“ eine Garten-Bowl.',
   'Melde die Bons unter „Bar“ und „Küche“ fertig. Markiere sie unter „Service“ als serviert. Dann kannst du kassieren, abräumen und den Tisch wieder freigeben.',
+  'Bei „Karte“ hältst du dem Gast das Gerät hin. Er wählt das Trinkgeld, danach spielst du die Antwort des Kartengeräts.',
   'Mit „Mitnehmen“ bestellst du ohne Tisch und kassierst gleich danach. „Abgeholt“ beendet die Bestellung.',
 ];
 const counterGuide = [
   'Öffne den Ordner „Kaffee“ und tippe einen Espresso an. Wähle „Hier“ oder „Mitnehmen“ und dann „Bar“ oder „Karte“. Am Handy beginnst du mit „Kassieren“.',
+  'Bei „Karte“ hältst du dem Gast das Gerät hin. Er wählt das Trinkgeld, danach spielst du die Antwort des Kartengeräts.',
   'Mit „Parken“ legst du einen Verkauf beiseite. Unter „Belege“ siehst du alle Verkäufe und kannst einen Beleg stornieren.',
 ];
 
@@ -114,7 +116,7 @@ function ServiceDemo({ restart, exit }: Props) {
   const { width } = useLayoutMetrics();
   const [tab, select] = useState<Tab | 'shift'>('tables');
   const { board } = state;
-  const payment = useCheckout(register, state.status === 'online', () => { client.dismiss(); client.refresh(); }, board, client);
+  const payment = useCheckout(register, state.status === 'online', () => { client.dismiss(); client.refresh(); }, board, client, register.cards);
   if (!board?.control) return null;
   const control = board.control;
   const serviceCount = readyTakeaways(board).length + roomTables(board.tables).filter(t => t.status === 'cleaning' || t.tickets.some(b => b.status === 'ready')
@@ -165,7 +167,7 @@ function CounterDemo({ restart, exit }: Props) {
   });
   const notices = (
     <>
-      <SaleNotice sales={sales} state={selling} online={online} />
+      <SaleNotice sales={sales} state={selling} online={online} card={board.card} venue={board.venue} />
       {menu ? (
         <DemoMenu plan="kasse" guide={counterGuide} close={() => showMenu(false)} restart={restart} exit={exit}
           shift={() => { client.dismiss(); showMenu(false); select('shift'); }} />

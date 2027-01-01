@@ -5,6 +5,7 @@ import type { GroupCommand, StaffCommand, StaffState, TablePlan, TablePlanComman
 import type { PilotItem, PilotProfile } from '../../../../packages/shift/pilot';
 import type { Transport } from '../../../../packages/shift/transport';
 import type { SaleClient } from './cafe-sale';
+import type { TableCards } from './cafe-table-card';
 import type { TillLink } from './cafe-till';
 import type { Workstation } from './shared-order';
 
@@ -83,6 +84,8 @@ export class Declined extends Error {
     this.outdated = outdated;
   }
 }
+/** Ebenso, aber nur im Augenblick. Wer sofort wieder fragt, bekommt dieselbe Antwort. */
+export class NotNow extends Declined {}
 
 export interface StorageIO {
   get(key: string): Promise<string | null>;
@@ -153,4 +156,6 @@ export type CafeConnection = {
   plan?: Plan;
   /** Direktverkauf im Paket „Nur Kasse“. Der Stand gehört zu Gerät und Standort und überdauert die Anmeldung. */
   sales: SaleClient;
+  /** Kartenzahlung an Tisch und Mitnahme über das Kartengerät. Ob es sie gibt, sagt `board.cardCheckout`. */
+  cards?: TableCards;
 };

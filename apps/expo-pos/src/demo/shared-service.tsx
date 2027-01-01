@@ -12,7 +12,9 @@ import { takeawayDesk } from '../../../../packages/shift/takeaway';
 import { CloseParty, GuestCount, guests as guestCount, GuestSheet, MoveDraft, NewParty, PartyAdd, PartyBar } from './cafe-parties';
 import { asksFirst, OptionsSheet, quickLine, startSelection, type Selection } from './cafe-options';
 import { CatalogTools, Folders, useCatalogPath } from './cafe-catalog';
-import { PaymentSheet, ReceiptSummary, TestPayment } from './cafe-checkout';
+import { chargeName } from './cafe-card';
+import { UnresolvedRow } from './cafe-card-view';
+import { chargeAt, PaymentSheet, ReceiptSummary, TestPayment } from './cafe-checkout';
 import { BonLines } from './cafe-bon-lines';
 import { ClearActivity, EndingSheet, VisitEnd, type Ending } from './cafe-visit';
 import { deskOf, firstOpenParty } from './cafe-desk';
@@ -138,7 +140,16 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
     <EndingSheet {...visit} ending={shown.ending} change={ending => ask({ kind: 'end', ending })} close={() => ask()} onClose={() => onUpdate(null)} />
   ) : null;
   const hintText = desk.hint(table);
-  const hint = hintText ? <Banner tone="attention" onDismiss={() => desk.dismiss(table)} style={styles.hint}>{hintText}</Banner> : null;
+  const checkout = view.cafe?.checkout;
+  /** Kartenzahlung an diesem Besuch, meist von einem anderen Gerät. Küche und Bar arbeiten weiter, an der Rechnung ändert sich nichts. */
+  const charge = chargeAt(table, checkout);
+  const unresolved = checkout?.device?.unresolved.find(({ key }) => key === table.card?.key);
+  const hint = hintText || unresolved ? (
+    <View style={styles.hint}>
+      {hintText ? <Banner tone="attention" onDismiss={() => desk.dismiss(table)}>{hintText}</Banner> : null}
+      {unresolved ? <UnresolvedRow entry={unresolved} open={() => { if (sheetSettled()) checkout?.device?.inspect(unresolved); }} /> : null}
+    </View>
+  ) : null;
 
   if (table.status === 'seated') {
     const visit = { view, board, table, orders: [], paid: false, hasDraft: () => !!client.getDraft(table).length };
@@ -188,7 +199,6 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
       <EmptyState title="Gruppe nicht mehr verfügbar" action={{ label: 'Tisch neu wählen', onPress: leave }} />
     </SharedFrame>
   );
-  const checkout = view.cafe?.checkout;
   const { receipt: paid, due } = free ? { receipt: undefined, due: false } : settlement(table, board, checkout?.receipt(table.visitId, groupId), groupId);
   const finished = !!paid || !!current?.closed;
   // Kam inzwischen etwas dazu, das noch nicht serviert ist, gibt es nichts zu kassieren. Das Blatt kommt danach nicht von selbst wieder.
@@ -199,9 +209,9 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
     if (due && checkout && board.testCheckout) pay(table.version);
   }
   // Der Entwurf einer Mitnahme braucht keine Verbindung. Gesperrt ist er nur, solange die Antwort auf das Senden fehlt.
-  const locked = starting ? state.status === 'pending' || state.status === 'uncertain' : disabled;
+  const locked = starting ? state.status === 'pending' || state.status === 'uncertain' : disabled || !!charge;
   const editable = free || (!finished && !locked && table.status === 'open');
-  const groupProps = current && { party: current, table, client, board, disabled: disabled || !!checkout?.blocked };
+  const groupProps = current && { party: current, table, client, board, disabled: disabled || !!checkout?.blocked || !!charge };
   const groups = groupProps && parties.length > 1 ? <PartyBar {...groupProps} choose={id => {
     choose(id); setStage(idle); select(undefined); move(undefined); divide(undefined); pay(undefined); relocate(false); setClearing(null); expand(false);
   }} /> : null;
@@ -217,7 +227,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
     if (editable || (!groupId && paid && !disabled && delta < 0)) change(kept => changeQuantity(kept, id, delta), delta > 0);
   };
   const hasDraft = () => parties.length ? parties.some(p => client.getDraft(table, p.id).length) : !!client.getDraft(table).length;
-  const clearable = canClear(table, lines, board, paid) && !checkout?.blocked && !hasDraft();
+  const clearable = canClear(table, lines, board, paid) && !checkout?.blocked && !charge && !hasDraft();
   if (clearable && clearing === table.version) {
     return (
       <SharedFrame {...frame} onBack={() => setClearing(null)}>
@@ -350,17 +360,17 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   const orderBar = quantity ? (
     <OrderBar quantity={quantity} total={total} open={stage.open} toggle={beside ? undefined : () => showDraft(!stage.open)} discard={beside ? discard : undefined}
       title={opening.phase === 'abgelehnt' && free ? 'Tisch öffnen' : undefined} onSend={send}
-      disabled={disabled || (free && underway(opening)) || !!selection || !!moving || (finished && !!stage.open)} />
+      disabled={disabled || !!charge || (free && underway(opening)) || !!selection || !!moving || (finished && !!stage.open)} />
   ) : null;
   /** Nur ein Entwurf vor dem Abschluss sperrt, wie beim Kassieren. Solange noch Bons in Arbeit sind, schließt keine Teilzahlung die Gruppe ab. */
-  const divideLocked = disabled || !checkout || checkout.blocked || (due && quantity > 0);
+  const divideLocked = disabled || !checkout || checkout.blocked || !!charge || (due && quantity > 0);
   const payment = { checkout, table, board, disabled, hasDraft: quantity > 0, partyId: groupId };
-  const relocation = { table, board, client, disabled: disabled || !!checkout?.blocked };
+  const relocation = { table, board, client, disabled: disabled || !!checkout?.blocked || !!charge };
   const orders = groupId ? partyTickets(table, groupId) : table.tickets;
   const visit = { view, board, table, orders, paid: !!paid, hasDraft };
   const closable = groupProps && !takeaway && !orders.length && !quantity && !finished && (!board.teamOperations || parties.length > 1);
   const seated = current?.guests ?? table.guests;
-  const seats = { count: !free ? seated : underway(opening) ? opening.guests ?? guests : guests, disabled: free ? underway(opening) : disabled || !!checkout?.blocked };
+  const seats = { count: !free ? seated : underway(opening) ? opening.guests ?? guests : guests, disabled: free ? underway(opening) : disabled || !!checkout?.blocked || !!charge };
   const setSeats = free ? setGuests : board.guestCount
     ? (count: number) => void client.send(table, { kind: 'guests', partyId: groupId ?? table.visitId!, guests: count }) : undefined;
   const collect = async () => {
@@ -369,7 +379,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   };
   const done = takeaway ? () => onUpdate(null) : undefined;
   /** Kennt der Stand die Zahlung noch nicht, lehnt der Server das Abholen ab. Solange das Belegblatt die Abholung anbietet, steht sie nur dort. */
-  const waits = disabled || !!checkout?.blocked || !allPartiesFinished(table);
+  const waits = disabled || !!checkout?.blocked || !!charge || !allPartiesFinished(table);
   const handover = takeaway && paid && checkout?.handover !== table.visitId ? (
     <TakeawayHandover asked={!settledBefore} stacked={width < 480} disabled={waits} wait={() => { if (settled()) leave(); }}
       collect={() => {
@@ -436,7 +446,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   const parts = (current ?? table).partReceipts ?? [];
   const divisible = !free && !finished && !!checkout && !!board.testCheckout && splittable(table, board, groupId);
   /** Am Handy und neben „Kassieren“ in der schmalen Spalte steht nur „Getrennt“, vorgelesen wird immer der ganze Name. */
-  const divideButton = divisible ? (
+  const divideButton = divisible && !charge ? (
     <Button testID="split-open" title={!split || (narrow && due) ? 'Getrennt' : 'Getrennt zahlen'} accessibilityLabel="Getrennt zahlen" size="sm" variant={split ? 'secondary' : 'tonal'}
       disabled={divideLocked} style={!split || due ? payKeyStyle(fontScale) : undefined}
       onPress={() => { if (!divideLocked && settled()) divide(openItems(table, groupId ?? table.visitId ?? '')); }} />
@@ -464,6 +474,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
               <Txt variant="caption" weight="semibold">{groupName ? groupName + ' · Offen' : 'Offen'}</Txt>
               <Txt variant="headline" weight="semibold" tabular>{openAmount === null ? 'Preis prüfen' : formatCents(openAmount)}</Txt>
             </View>
+            {charge ? <Txt variant="caption" weight="semibold">{chargeName(charge)}</Txt> : null}
           </View>
           {divideButton}
         </CompactRow>
@@ -550,7 +561,7 @@ export function ServiceTable({ view, board, table, leave, onUpdate, clearVersion
   const summary = single ? (
     <TableSummary guests={seatCount} orders={orders} board={board} paid={paidFor(parts)} expanded={!!bons} toggle={() => expand(!expanded)}
       divides={divisible} wraps={!!board.moveTable && !free && !takeaway && !orders.length}
-      hint={!due ? undefined : !board.testCheckout || !checkout ? 'Kassieren noch nicht verfügbar' : quantity ? 'Erst Entwurf senden' : undefined}
+      hint={charge ? chargeName(charge) : !due ? undefined : !board.testCheckout || !checkout ? 'Kassieren noch nicht verfügbar' : quantity ? 'Erst Entwurf senden' : undefined}
       end={body => (
         <>
           {due ? <TestPayment key={groupId} {...payButton}>{body}</TestPayment> : body}

@@ -4,6 +4,7 @@ import type { Board, SharedTable, Ticket } from '../../../../packages/shift/live
 import { partyLabel, tableParties } from '../../../../packages/shift/parties';
 import { Button, Icon, PressableScale, Txt, color, radius, space } from './design/index';
 import { toolRow } from './cafe-density';
+import { chargeAt } from './cafe-checkout';
 import { roomTables } from '../../../../packages/shift/takeaway';
 import { readyTakeaways } from './cafe-takeaway';
 import { usePickup } from './cafe-takeaway-view';
@@ -48,7 +49,8 @@ export function ActivityStrip({ board, view, open, pay, serve = false, idle }: {
     <View key={table.visitId} style={[styles.chip, styles.ready]} testID="takeaway-ready">
       <Icon name="bag" size={14} color={color.positiveText} strokeWidth={2.25} />
       <Txt variant="caption" weight="semibold" color={color.positiveText}>{calledName(table)}</Txt>
-      {state.paid ? <Button testID="takeaway-strip-pickup" title="Abgeholt" accessibilityLabel={`Abgeholt · ${calledName(table)}`} size="xs" variant="secondary" disabled={pickup.disabled} onPress={() => pickup.collect(table)} />
+      {chargeAt(table, view.cafe?.checkout) ? <Txt variant="caption" color={color.positiveText} style={styles.running}>{state.label}</Txt>
+        : state.paid ? <Button testID="takeaway-strip-pickup" title="Abgeholt" accessibilityLabel={`Abgeholt · ${calledName(table)}`} size="xs" variant="secondary" disabled={pickup.disabled} onPress={() => pickup.collect(table)} />
         : <Button testID="takeaway-strip-pay" title="Kassieren" accessibilityLabel={`Kassieren · ${calledName(table)}`} size="xs" variant="secondary" disabled={disabled} onPress={() => (pay ?? open)(table)} />}
     </View>
   );
@@ -91,6 +93,7 @@ const styles = StyleSheet.create({
   group: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: toolRow },
   chip: { minHeight: 36, minWidth: 44, flexDirection: 'row', alignItems: 'center', gap: space.xs, borderRadius: radius.sm + 2, borderCurve: 'continuous' },
   ready: { paddingLeft: 10, paddingRight: 3, backgroundColor: color.positiveSoft },
+  running: { paddingRight: 7 },
   waiting: { paddingHorizontal: 10, gap: 5, backgroundColor: color.attentionSoft },
   pressed: { backgroundColor: color.surfacePressed },
 });

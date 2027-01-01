@@ -1,6 +1,6 @@
 // Paket „Nur Kasse“: verbindet den Verkauf am Gerät mit den Ansichten. Dieselben Teile laufen am Standort und in der Demo.
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { cardPace } from './cafe-card';
+import { useCardFollow } from './cafe-card-follow';
 import { findReceipt, ReceiptDetail, Receipts } from './cafe-receipts';
 import { cardSale, receiptNumber, type SaleClient, type SaleSnapshot } from './cafe-sale';
 import { SaleDone } from './cafe-sale-pay';
@@ -11,18 +11,6 @@ import { SharedFrame } from './shared-frame';
 
 const never = () => () => {};
 const nothing = () => undefined;
-
-/** Fragt sofort und danach immer wieder, nie zweimal zugleich. Liefert das Ende. */
-function repeat(ask: () => Promise<void>, pace: () => number) {
-  let ended = false;
-  let timer: ReturnType<typeof setTimeout>;
-  const next = (wait: number) => { timer = setTimeout(() => { void ask().then(() => { if (!ended) next(pace()); }); }, wait); };
-  next(0);
-  return () => {
-    ended = true;
-    clearTimeout(timer);
-  };
-}
 
 /**
  * Stand des Verkaufs. Ein offener Vorgang geht von selbst mit demselben Schlüssel erneut hinaus: nach einem Neustart sofort,
@@ -40,10 +28,7 @@ export function useSales(sales: SaleClient | undefined, online: boolean, refresh
     const timer = setTimeout(sales.retry, Math.min(attempt.current.count++ * 2000, 10000));
     return () => clearTimeout(timer);
   }, [sales, waiting, key]);
-  const charging = online && !!cardSale(state?.pending);
-  useEffect(() => sales && charging ? repeat(sales.follow, () => sales.pace) : undefined, [sales, charging, key]);
-  const watched = online && !state?.other?.result ? state?.other?.key : undefined;
-  useEffect(() => sales && watched ? repeat(sales.check, () => cardPace.unclear) : undefined, [sales, watched]);
+  useCardFollow(sales, online, cardSale(state?.pending)?.command.key, state?.other);
   const previous = useRef(key);
   useEffect(() => {
     if (previous.current && !key) {

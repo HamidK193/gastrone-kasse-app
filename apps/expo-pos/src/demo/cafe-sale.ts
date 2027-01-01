@@ -4,9 +4,11 @@
 // Ablauf eines Vorgangs: `open` → `sending` → gebucht (`done`) oder abgelehnt (`open`). Ohne klare Antwort `unclear`: Dann geht nur
 // noch derselbe Befehl mit demselben Schlüssel hinaus, auch nach einem Neustart oder mit einer anderen Person.
 // Über ein angebundenes Kartengerät heißt derselbe Zustand `card`: Die Kasse fragt nach, bis der Versuch entschieden ist (cafe-card.ts).
-import type { Board, CardOutcome, CardPayment, Line, Product, ReversalCommand, SaleCommand, SaleReceipts, SaleResult, UnresolvedCard } from '../../../../packages/shift/live';
+import type { Board, CardPayment, Line, Product, ReversalCommand, SaleCommand, SaleReceipts, SaleResult } from '../../../../packages/shift/live';
 import { optionQuote } from '../../../../packages/shift/order-options';
-import { cancellable, cardPace, isSettled, outcomesFor, refusalOf, type CardAttempt, type CardLink } from './cafe-card';
+import { freshAttempt, phoneMode, type CardAttempt, type CardLink, type Verdict } from './cafe-card';
+import { CardRunner, message, noCard, type CardView } from './cafe-card-run';
+import type { Phone } from './cafe-phone';
 import { Declined } from './cafe-protocol';
 import { changeQuantity, configureLine } from './shared-order';
 
@@ -30,19 +32,12 @@ export type Pending =
 export type CardSale = Extract<Pending, { kind: 'verkauf' }> & { card: CardAttempt };
 /** `late`: Der Abbruch kam zu spät, die Zahlung gilt. */
 export type Completed = { receipt: Receipt; givenCents: number | null; late?: true };
-/** Versuch eines anderen Geräts, den hier gerade jemand ansieht. `result` erst, wenn er entschieden ist. */
-export type OtherCard = Pick<UnresolvedCard, 'key' | 'amountCents' | 'at'> & { card: CardAttempt; reason: string; outcome: CardOutcome | null; result: CardPayment | null };
 type Stored = { sale: OpenSale; parked: ParkedSale[]; pending: Pending | null; done: Completed | null };
 
-export type SaleSnapshot = Stored & {
+export type SaleSnapshot = Stored & CardView & {
   sending: boolean;
   /** Gesendet, aber ohne klare Antwort. `reason` nennt die Ursache. */
   unclear: boolean;
-  reason: string;
-  /** Antwort des simulierten Kartengeräts, die gerade unterwegs ist. */
-  outcome: CardOutcome | null;
-  /** Berührt den laufenden Verkauf nicht und wird nicht abgelegt. */
-  other: OtherCard | null;
   /** Grund, warum nichts gebucht wurde. */
   failure: string;
   /** Falsch, solange das Gerät den Stand nicht ablegen kann. */
@@ -59,17 +54,16 @@ export type SaleLink = {
   sell(command: SaleCommand): Promise<SaleResult>;
   reverse(command: ReversalCommand): Promise<SaleResult>;
   receipts(): Promise<SaleReceipts>;
-  /** Fehlt in der Demo, dort gibt es kein angebundenes Gerät. */
+  /** Fehlt ohne angebundenes Gerät. */
   card?: CardLink;
 };
-export type SaleIO = SaleLink & { store: SaleStore; id(): string };
+export type SaleIO = SaleLink & { store: SaleStore; id(): string; phone?: Phone };
 
 const empty = (): OpenSale => ({ lines: [], serviceMode: 'takeaway' });
 /** Offener Versuch am Kartengerät. */
 export const cardSale = (pending: Pending | null | undefined) => pending?.kind === 'verkauf' && pending.card ? pending as CardSale : undefined;
 export const phaseOf = ({ pending, unclear, done }: SaleSnapshot) => pending ? cardSale(pending) ? 'card' : unclear ? 'unclear' : 'sending' : done ? 'done' : 'open';
 export const receiptNumber = ({ series, number }: Pick<Receipt, 'series' | 'number'>) => `${series}-${number}`;
-const message = (error: unknown) => error instanceof Error && error.message ? error.message : 'Keine Antwort vom Kassendienst.';
 
 const quoteOf = (line: Line, products: Product[]) => {
   const product = products.find(p => p.id === line.productId);
@@ -120,26 +114,22 @@ function restore(raw: string): Stored | undefined {
 
 const refusal = (pending: Pending, message: string) => `${pending.kind === 'verkauf' ? 'Nicht gebucht' : pending.number + ' nicht storniert'}. ${message}`;
 
-export class SaleClient {
+export class SaleClient extends CardRunner<SaleCommand, CardPayment> {
   private io: SaleIO;
   private listeners = new Set<() => void>();
   private value: SaleSnapshot;
   private loads = 0;
-  /** Neuer Kartenauftrag, der dieses Gerät noch nie verlassen hat. Nur er geht ohne vorherige Nachfrage hinaus. */
-  private unsent = '';
-  /** Anfragen zu Kartenzahlungen, die gerade unterwegs sind. */
-  private asking = new Map<string, Promise<void>>();
-  /** Hier schon entschiedene Versuche. Die Liste des Kassendienstes kann noch einen Moment älter sein. */
-  private settled = new Set<string>();
-  private misses = 0;
+  /** Der abgelehnte Versuch, solange der Gast das Ergebnis vor sich hat. */
+  private again?: CardSale | null;
 
   constructor(io: SaleIO) {
+    super();
     this.io = io;
     const raw = io.store.read();
     const known = raw === null ? undefined : restore(raw);
     this.value = {
       ...(known ?? { sale: empty(), parked: [], pending: null, done: null }),
-      sending: false, unclear: !!known?.pending && !cardSale(known.pending), reason: '', outcome: null, other: null, stored: true, reversed: null, receipts: null, loading: false, listFailure: '',
+      ...noCard, sending: false, unclear: !!known?.pending && !cardSale(known.pending), stored: true, reversed: null, receipts: null, loading: false, listFailure: '',
       failure: raw !== null && !known ? 'Der gespeicherte Verkauf war nicht lesbar. Bitte unter „Belege“ prüfen, ob er schon gebucht ist.' : '',
     };
   }
@@ -167,7 +157,8 @@ export class SaleClient {
   link(link: SaleLink) {
     this.io = { ...this.io, ...link };
     this.loads++;
-    this.update({ reversed: null, receipts: null, loading: false, listFailure: '', other: null });
+    this.rest();
+    this.update({ reversed: null, receipts: null, loading: false, listFailure: '', other: null, verdict: null });
   }
 
   private get open() { return phaseOf(this.value) === 'open'; }
@@ -242,11 +233,11 @@ export class SaleClient {
     const { ready, total } = saleState(sale, board.products);
     const { method, tipCents, givenCents } = payment;
     if (!this.open || !ready || total === null || !Number.isSafeInteger(tipCents) || tipCents < 0 || tipCents > 999999) return;
-    const device = payment.device && method === 'karte';
+    const device = payment.device && method === 'karte', phone = phoneMode(board.card);
     // Ohne Weg zum Gerät darf daraus nie still eine Buchung von Hand werden.
-    if (device && !this.io.card) return;
+    if (device && (!this.io.card || (phone && !this.phone))) return;
     void this.submit({
-      kind: 'verkauf', givenCents: method === 'bar' ? givenCents : null, ...(device ? { card: { state: null } } : {}),
+      kind: 'verkauf', givenCents: method === 'bar' ? givenCents : null, ...(device ? { card: freshAttempt(phone) } : {}),
       command: {
         key: this.io.id(), catalogRevision: board.catalogRevision ?? 0, totalCents: total, serviceMode: sale.serviceMode, method, tipCents,
         lines: sale.lines.map(({ productId, quantity, options, note }) =>
@@ -277,7 +268,7 @@ export class SaleClient {
       if (cardSale(pending)) this.unsent = pending.command.key;
       try {
         // Erst sichern, dann senden. Sonst ginge ein gebuchter Verkauf mit einem Neustart verloren.
-        await this.keep({ pending, sending: true, unclear: false, reason: '', failure: '', reversed: null });
+        await this.keep({ pending, sending: true, unclear: false, reason: '', failure: '', reversed: null, verdict: null });
       } catch {
         this.keep({ pending: null, sending: false, failure: 'Dieses Gerät konnte den Vorgang nicht sichern. Es wurde nichts gebucht.' });
         return;
@@ -298,138 +289,47 @@ export class SaleClient {
     }
   }
 
-  /** Je Versuch ist nie mehr als eine Anfrage unterwegs. Wer dazukommt, wartet mit. */
-  private once(key: string, ask: () => Promise<void>) {
-    const running = this.asking.get(key) ?? ask().finally(() => { this.asking.delete(key); });
-    this.asking.set(key, running);
-    return running;
-  }
-  /** Den Stand am Kartengerät nachfragen. */
-  follow = async () => {
+  protected get line() { return this.io.card; }
+  protected get phone() { return this.io.phone; }
+  protected get charge() {
     const pending = cardSale(this.value.pending);
-    // Solange der Vorgang noch gesichert wird, geht nichts hinaus.
-    const io = this.io.card;
-    if (pending && io && !this.value.sending) await this.once(pending.command.key, () => this.ask(pending, io));
-  };
-  /** Pause bis zur nächsten Nachfrage. Kommt nichts durch, werden die Abstände größer. */
-  get pace() {
-    if (this.misses) return Math.min(this.misses * 2000, 10000);
-    return cardSale(this.value.pending)?.card.state === 'unklar' ? cardPace.unclear : cardPace.open;
+    return pending && { command: pending.command, card: pending.card, amountCents: pending.command.totalCents + pending.command.tipCents };
   }
-  /** Ein Wunsch, keine Entscheidung: Bis der Kassendienst antwortet, bleibt der Versuch offen. */
-  cancelCard = () => {
+  protected get saving() { return this.value.sending; }
+  protected get busy() { return !!this.value.pending; }
+  protected get view() { return this.value; }
+  protected show(patch: Partial<CardView>) { this.update(patch); }
+  protected note(card: CardAttempt) {
     const pending = cardSale(this.value.pending);
-    if (!pending || this.value.sending || !cancellable(pending.card)) return;
-    this.mark(pending.command.key, { cancel: 'offen' });
-    void this.soon(pending.command.key, this.follow);
-  };
-  simulate = (outcome: CardOutcome) => {
-    const pending = cardSale(this.value.pending);
-    if (!pending || this.value.outcome || !outcomesFor(pending.card).includes(outcome)) return;
-    this.update({ outcome });
-    // Das Gerät antwortet dem Kassendienst erst danach. Die zweite Nachfrage holt das Ergebnis, ohne auf den nächsten Takt zu warten.
-    void this.soon(pending.command.key, this.follow).then(this.follow);
-  };
-  /** Gleich nach der laufenden Anfrage noch einmal, damit ein Tipp nicht auf den nächsten Takt wartet. */
-  private async soon(key: string, ask: () => Promise<void>) {
-    await this.asking.get(key);
-    await ask();
+    if (pending) this.keep({ pending: { ...pending, card } });
   }
+  protected declined(failure: string, verdict: Verdict | null) {
+    this.again = verdict && cardSale(this.value.pending);
+    this.refused(failure, verdict);
+  }
+  protected paid({ result }: CardPayment) {
+    const pending = cardSale(this.value.pending);
+    if (!pending || !result?.ok) return;
+    const { totalCents, tipCents } = result.receipt;
+    this.booked(pending, result.receipt, { paid: true, totalCents, tipCents });
+  }
+  /** Der Gast hat das Ergebnis gesehen, die Bedienung hat das Gerät zurück. */
+  handBack = () => { this.update({ verdict: null }); };
+  /** Neuer Versuch mit demselben Verkauf und demselben Trinkgeld. Der Schlüssel des abgelehnten ist verbraucht. */
+  retryCard = () => {
+    const { verdict, pending } = this.value, { again } = this;
+    if (!again || pending || !verdict || verdict.paid || !verdict.again) return;
+    void this.submit({ ...again, card: freshAttempt(again.card.phone), command: { ...again.command, key: this.io.id() } });
+  };
 
-  /** Ungeklärte Kartenzahlungen anderer Geräte. Der eigene offene Vorgang hat sein eigenes Blatt. */
-  unresolved({ card }: Board) {
-    const own = cardSale(this.value.pending)?.command.key;
-    return (card?.unresolved ?? []).filter(({ key }) => key !== own && !this.settled.has(key));
+  private refused(failure: string, verdict: Verdict | null = null) {
+    this.keep({ pending: null, sending: false, unclear: false, reason: '', outcome: null, failure, verdict });
   }
-  inspect(entry: UnresolvedCard | null) {
-    if (entry && this.value.pending) return;
-    this.update({ other: entry && { key: entry.key, amountCents: entry.amountCents, at: entry.at, card: { state: entry.state }, reason: '', outcome: null, result: null } });
-  }
-  /** Den Stand des angesehenen Versuchs nachfragen. Hier entsteht nie ein Auftrag. */
-  check = async () => {
-    const { other } = this.value;
-    const io = this.io.card;
-    if (other && !other.result && io) await this.once(other.key, () => this.look(other, io));
-  };
-  answer = (outcome: CardOutcome) => {
-    const { other } = this.value;
-    if (!other || other.outcome || !outcomesFor(other.card).includes(outcome)) return;
-    this.update({ other: { ...other, outcome } });
-    void this.soon(other.key, this.check).then(this.check);
-  };
-  private async look({ key, outcome }: OtherCard, io: CardLink) {
-    const show = (change: Partial<OtherCard>) => {
-      const { other } = this.value;
-      if (other?.key === key) this.update({ other: { ...other, ...change, ...(outcome ? { outcome: null } : {}) } });
-    };
-    try {
-      const payment = (outcome && await io.simulate(key, outcome).catch(() => null)) || await io.state(key);
-      if (!payment) throw new Error('Der Kassendienst findet diese Zahlung nicht mehr.');
-      const result = isSettled(payment) ? payment : null;
-      if (result) this.settled.add(key);
-      show({ card: { state: payment.state }, reason: '', result });
-    } catch (error) {
-      show({ reason: message(error) });
-    }
-  }
-
-  private async ask({ command, card: { state, cancel } }: CardSale, io: CardLink) {
-    const { key } = command;
-    const { outcome } = this.value;
-    let starting = false;
-    try {
-      let payment: CardPayment | null | undefined;
-      // Abbruch und Simulation liefern denselben Stand wie eine Nachfrage. Kommen sie nicht durch, klärt ihn die Nachfrage.
-      if (state && outcome) payment = await io.simulate(key, outcome).catch(() => undefined);
-      else if (state && cancel === 'offen') {
-        payment = await io.cancel(key).catch(() => undefined);
-        if (payment) this.mark(key, { cancel: 'gesendet' });
-      }
-      if (!payment && this.unsent !== key) payment = await io.state(key);
-      if (!payment) {
-        // Unbekannt, obwohl er schon bestätigt war: Dann kann die Karte belastet sein, ein neuer Auftrag wäre eine zweite Zahlung.
-        if (state) throw new Error('Der Kassendienst findet diese Zahlung nicht mehr. Sieh am Kartengerät nach, ob sie angekommen ist.');
-        this.unsent = '';
-        starting = true;
-        payment = await io.start(command);
-      }
-      this.misses = 0;
-      if (outcome) this.update({ outcome: null });
-      this.decide(key, payment);
-    } catch (error) {
-      // Nur der Auftrag selbst kann abgelehnt werden. Eine misslungene Nachfrage sagt nichts über die Zahlung.
-      if (starting && error instanceof Declined) return this.refused(`Es wurde nichts abgebucht. ${error.message}`);
-      this.misses++;
-      this.update({ reason: message(error), ...(outcome ? { outcome: null } : {}) });
-    }
-  }
-  private decide(key: string, payment: CardPayment) {
-    const pending = cardSale(this.value.pending);
-    if (pending?.command.key !== key) return;
-    const { state, result } = payment;
-    if (isSettled(payment)) this.settled.add(key);
-    if (state === 'abgelehnt') return this.refused(refusalOf(payment));
-    // Bezahlt ohne Beleg ist kein Fehler: Der Kassendienst holt die Buchung nach, die Kasse fragt weiter.
-    if (state === 'genehmigt' && result?.ok) return this.booked(pending, result.receipt);
-    if (this.value.reason) this.update({ reason: '' });
-    this.mark(key, { state });
-  }
-  /** Schreibt nur bei einem neuen Stand auf das Gerät, nicht bei jeder Nachfrage. */
-  private mark(key: string, change: Partial<CardAttempt>) {
-    const pending = cardSale(this.value.pending);
-    if (pending?.command.key !== key) return;
-    const card = { ...pending.card, ...change };
-    if (card.state !== pending.card.state || card.cancel !== pending.card.cancel) this.keep({ pending: { ...pending, card } });
-  }
-
-  private refused(failure: string) {
-    this.keep({ pending: null, sending: false, unclear: false, reason: '', outcome: null, failure });
-  }
-  private booked(pending: Pending, receipt: Receipt) {
+  private booked(pending: Pending, receipt: Receipt, verdict: Verdict | null = null) {
     const { receipts, done, loading } = this.value;
     // Eine Liste, die noch unterwegs ist, kennt diesen Beleg vielleicht nicht. Sie wird danach neu geladen.
     this.loads++;
-    const settled = { pending: null, sending: false, unclear: false, reason: '', outcome: null, failure: '', loading: false };
+    const settled = { pending: null, sending: false, unclear: false, reason: '', outcome: null, failure: '', loading: false, verdict };
     const mark = (other: Receipt) => other.id === receipt.reversesReceiptId ? { ...other, reversedByReceiptId: receipt.id } : other;
     const list = receipts && [receipt, ...receipts.filter(other => other.id !== receipt.id).map(mark)];
     if (pending.kind === 'verkauf') this.keep({ ...settled, receipts: list, sale: empty(), done: { receipt, givenCents: pending.givenCents, ...(cardSale(pending)?.card.cancel ? { late: true as const } : {}) } });

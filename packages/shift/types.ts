@@ -73,6 +73,8 @@ export type SharedTable = {
   corrections?: TicketCorrection[];
   /** Gesetzt, solange hier eine Bestellung zum Mitnehmen offen ist. `label` heißt dann „Mitnehmen 3“. */
   takeaway?: Takeaway;
+  /** Laufende Kartenzahlung dieses Besuchs. */
+  card?: TableCard;
   status: 'free' | 'seated' | 'open' | 'cleaning'; since: string | null; visitId: string | null; tickets: Ticket[];
 };
 export type PartyAction = { kind: 'splitParty'; partyId: string; guests: number }
@@ -118,11 +120,22 @@ export type CardPayment = {
   amountCents: number;
   /** Warum abgelehnt: `verkauf` heißt, dass der Server den Verkauf nicht angenommen hat und das Gerät nichts davon weiß. */
   reason?: 'verkauf' | 'karte' | 'abbruch' | 'zeit' | 'geraet' | 'besetzt';
+  /** Liest das Gerät die Karte selbst (`board.card.phone`), bezahlt es damit diesen Auftrag. Nur bei `am-geraet` und nur für das Gerät des Versuchs. */
+  phone?: { secret: string };
   /** Beleg oder Grund der Ablehnung. `null` bei `genehmigt` heißt bezahlt, aber noch nicht gebucht. */
   result: SaleResult | null;
 };
-/** Unklar oder bezahlt und noch nicht gebucht, älteste zuerst. Jedes Gerät am Standort sieht sie, falls die Kasse ausfällt, die gesendet hat. */
-export type UnresolvedCard = { key: string; state: 'unklar' | 'genehmigt'; amountCents: number; at: string };
+/** Kurzlebiger Zugang für den Zahlungsbaustein auf dem iPhone, Antwort von `/v1/karte/verbindung`. */
+export type PhoneLink = { secret: string; location: string };
+/** Kartenzahlung am Tisch oder beim Mitnehmen. Zustände wie beim Verkauf, `result` ist die Antwort von `/v1/checkout`. */
+export type CheckoutCardPayment = Omit<CardPayment, 'result'> & { result: TestCheckoutResult | null };
+/** Laufender Versuch an einem Tisch. Solange er offen ist, ändert sich an der Rechnung dieses Besuchs nichts. */
+export type TableCard = { key: string; state: CardState; amountCents: number; partyId?: string };
+/**
+ * Unklar oder bezahlt und noch nicht gebucht, älteste zuerst. Jedes Gerät am Standort sieht sie, falls die Kasse ausfällt, die gesendet hat.
+ * `label` nennt Tisch oder Mitnahme, im Direktverkauf fehlt es.
+ */
+export type UnresolvedCard = { key: string; state: 'unklar' | 'genehmigt'; amountCents: number; at: string; label?: string };
 export type CardOutcome = 'annehmen' | 'ablehnen' | 'schweigen';
 /** Belege des laufenden Geschäftstags, neueste zuerst. */
 export type SaleReceipts = { businessDate: string; receipts: LedgerReceipt[] };
@@ -173,7 +186,11 @@ export type Board = {
   /** Paket „Nur Kasse“: keine Tische, keine Bons, keine Stationen. Ohne Angabe gilt Kasse mit Service. */
   plan?: 'kasse';
   /** Angebundenes Kartengerät. Ohne Angabe wird Karte von Hand bestätigt. */
-  card?: { name: string; simulated: boolean; unresolved: UnresolvedCard[] };
+  card?: { name: string; simulated: boolean; unresolved: UnresolvedCard[];
+    /** Das Gerät, auf dem kassiert wird, liest die Karte selbst. Kann es das nicht, wird von Hand bestätigt. */
+    phone?: true };
+  /** Der Server nimmt Kartenzahlungen am Tisch und beim Mitnehmen über das Kartengerät an (`/v1/checkout/karte`). */
+  cardCheckout?: true;
   confirmedAt?: string;
   completedVisits?: CompletedVisit[];
   orderOptions?: true;

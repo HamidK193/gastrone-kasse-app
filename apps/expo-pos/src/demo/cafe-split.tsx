@@ -5,7 +5,8 @@ import type { Board, CheckoutItem, SharedTable, TestCheckout, TestReceipt } from
 import { lineName, lineOptions, linePrice } from '../../../../packages/shift/order-options';
 import { openItems, partyLabel, tableParties, type OpenItem } from '../../../../packages/shift/parties';
 import { tipOf, type Tip } from './cafe-cash';
-import { PaymentChoice, type Checkout } from './cafe-checkout';
+import { billStamp, PaymentChoice, QuietKeys, useGuestPay, type Checkout } from './cafe-checkout';
+import { GuestTip, PhoneWaits } from './cafe-guest-pay';
 import { touchTarget } from './cafe-density';
 import { DraftPhoto } from './cafe-photo';
 import { sheetSettled, useFreshView } from './cafe-fresh';
@@ -51,15 +52,32 @@ export function SplitSheet({ checkout, table, board, partyId, seen, locked, phot
     [keyOf(item)]: Math.min(item.quantity, Math.max(0, (before[keyOf(item)] ?? 0) + delta)) }));
   /** Der zweite Tipp eines Doppeltipps galt noch dem Knopf, der das Blatt geöffnet hat. */
   const guarded = (act: () => void) => () => { if (!fresh()) act(); };
-  const confirm = () => {
-    if (!ready || !method || total === null || tipCents === undefined || !table.visitId) return;
-    checkout.submit({ tableId: table.id, expectedVersion: table.version, visitId: table.visitId, method, tipCents, serviceMode,
-      ...(partyId ? { partyId } : {}), totalCents: total,
-      items: picked.map(({ ticketId, lineIndex, quantity }) => ({ ticketId, lineIndex, quantity })) }, done);
+  const guest = useGuestPay({ checkout, method, stale });
+  /** Der Grund einer Ablehnung gilt nur, solange dieses Blatt offen ist. */
+  const shut = () => {
+    guest.device?.dismiss();
     close();
   };
+  const confirm = () => {
+    if (!ready || !method || total === null || tipCents === undefined || !table.visitId) return;
+    const command = { tableId: table.id, expectedVersion: table.version, visitId: table.visitId, method, tipCents, serviceMode,
+      ...(partyId ? { partyId } : {}), totalCents: total,
+      items: picked.map(({ ticketId, lineIndex, quantity }) => ({ ticketId, lineIndex, quantity })) };
+    if (guest.device && guest.active) {
+      guest.back();
+      guest.device.charge({ command, totalCents: total, seen: billStamp(table, partyId, board, command.items) }, { away: done, paid: close });
+      return;
+    }
+    checkout.submit(command, done);
+    shut();
+  };
+  if (guest.device?.busy) return null;
+  if (guest.shown && total !== null && pieces) return (
+    <GuestTip venue={board.venue} total={total} tip={tip} change={setTip} online={!locked} simulated={board.card?.simulated} next={confirm} back={guest.back} />
+  );
+  const failure = guest.trouble || guest.device?.failure(table.visitId, partyId);
   return (
-    <Sheet visible testID="split-sheet" title="Getrennt zahlen" onClose={guarded(close)}
+    <Sheet visible testID="split-sheet" title="Getrennt zahlen" onClose={guarded(() => { if (guest.settled()) shut(); })}
       description={[calledName(table), group, 'Es wird kein Geld bewegt.'].filter(Boolean).join(' · ')}
       footer={<>
         {stale ? null : (
@@ -71,9 +89,15 @@ export function SplitSheet({ checkout, table, board, partyId, seen, locked, phot
             <Txt variant="title" tabular>{formatCents((total ?? 0) + (pieces ? tipCents ?? 0 : 0))}</Txt>
           </View>
         )}
-        <Button title="Testzahlung bestätigen" size="md" disabled={!ready} onPress={guarded(confirm)} />
-        <Button title="Abbrechen" size="sm" variant="quiet" onPress={guarded(close)} />
+        <PhoneWaits waiting={guest.waiting} />
+        {guest.active ? <Button testID="guest-pay-open" title="Dem Gast zeigen" size="md" loading={guest.waiting} disabled={!ready} onPress={guarded(guest.open)} />
+          : <Button title="Testzahlung bestätigen" size="md" disabled={!ready} onPress={guarded(confirm)} />}
+        <QuietKeys>
+          <Button title="Abbrechen" size="sm" variant="quiet" onPress={guarded(shut)} />
+          {guest.byHand}
+        </QuietKeys>
       </>}>
+      {failure && !stale ? <Banner tone="attention">{failure}</Banner> : null}
       {stale ? <Banner tone="attention">{table.takeaway ? 'Bestellung' : 'Tisch'} wurde geändert. Bitte schließen und neu prüfen.</Banner> : (
         <>
           <View style={styles.group}>

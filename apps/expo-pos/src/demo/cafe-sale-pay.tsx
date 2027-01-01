@@ -1,11 +1,11 @@
 // Kassieren im Direktverkauf: Zahlungsblatt, Klärung eines offenen Vorgangs und Abschluss.
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { Board } from '../../../../packages/shift/live';
-import { CardSheet } from './cafe-card-view';
 import { cashOptions, changeOf, tender, type Payment } from './cafe-cash';
 import { cashChip, cashColumns, touchTarget } from './cafe-density';
 import { useFreshView, useSettled } from './cafe-fresh';
+import { GuestCharge, GuestTip, PhoneWaits, useGuestOpen } from './cafe-guest-pay';
 import { CafeGrid, look } from './cafe-layout';
 import { ScanStop } from './cafe-scan-view';
 import { TipChoice } from './cafe-tip';
@@ -48,8 +48,14 @@ type PayProps = {
   sending: boolean; online: boolean; failure: string; confirm: () => void; close: () => void;
   /** Angebundenes Kartengerät. Ohne Angabe bestätigt die Person die Karte von Hand. */
   card?: Board['card'];
+  /** Macht dieses iPhone bereit, bevor der Gast es bekommt. Liefert den Satz, warum es nicht geht. */
+  prepare?: () => Promise<string>;
+  /** Name des Betriebs für die Ansicht des Gastes. */
+  venue: string;
 };
-export function PaySheet({ total, mode, serve, payment, change: update, sending, online, failure, confirm, close, card }: PayProps) {
+export function PaySheet({ total, mode, serve, payment, change: update, sending, online, failure, confirm, close, card, prepare, venue }: PayProps) {
+  /** Der Gast hat das Gerät und wählt das Trinkgeld. */
+  const [shown, show] = useState(false);
   const { width = 390, fontScale = 1 } = useLayoutMetrics();
   const fresh = useFreshView();
   const swap = useSettled();
@@ -64,15 +70,21 @@ export function PaySheet({ total, mode, serve, payment, change: update, sending,
   const returned = back === undefined ? '…' : formatCents(Math.abs(back));
   const amounts = cashOptions(due);
   const device = !cash && !!card && !payment.manual;
-  const title = cash ? 'Bar bezahlt' : device ? 'An Kartengerät senden' : 'Am Kartengerät bezahlt';
+  const { waiting, trouble, open } = useGuestOpen(prepare, device, () => show(true));
+  const title = cash ? 'Bar bezahlt' : device ? 'Dem Gast zeigen' : 'Am Kartengerät bezahlt';
   /** Der Handweg bucht erst mit einem zweiten Tipp, damit niemand aus Versehen ohne Zahlung abschließt. */
   const byHand = (manual: boolean) => { swap.change(); update({ ...payment, manual }); };
+  if (shown && device) return (
+    <GuestTip venue={venue} total={total} tip={tip} change={value => update({ ...payment, tip: value })} online={online} simulated={card.simulated}
+      next={() => { show(false); confirm(); }} back={() => { swap.change(); show(false); }} />
+  );
   return (
     <Sheet visible title="Kassieren" description={device && !card.simulated ? 'Testbeleg, die Karte wird wirklich belastet.' : 'Testbeleg, es wird kein Geld bewegt.'} dismissible={!sending} onClose={leave}
       footer={<>
         {!online ? <Txt variant="caption" weight="semibold" color={color.attentionText}>Keine Verbindung. Kassieren geht wieder, sobald sie steht.</Txt> : null}
-        <Button title={title} testID={device ? 'card-send' : 'sale-confirm'} badge={cash ? formatCents(due) : undefined} accessibilityLabel={`${title}, ${formatCents(due)}`}
-          loading={sending} disabled={!ready || !online} onPress={guarded(confirm)} />
+        <PhoneWaits waiting={waiting} />
+        <Button title={title} testID={device ? 'guest-pay-open' : 'sale-confirm'} badge={cash ? formatCents(due) : undefined} accessibilityLabel={`${title}, ${formatCents(due)}`}
+          loading={sending || waiting} disabled={!ready || !online} onPress={guarded(device ? open : confirm)} />
         {!cash && card ? (
           <View style={styles.quiet}>
             <Button title="Abbrechen" variant="quiet" size="sm" disabled={sending} onPress={leave} />
@@ -81,7 +93,7 @@ export function PaySheet({ total, mode, serve, payment, change: update, sending,
           </View>
         ) : <Button title="Abbrechen" variant="quiet" size="sm" disabled={sending} onPress={leave} />}
       </>}>
-      {failure ? <Banner tone="attention">{failure}</Banner> : null}
+      {trouble || failure ? <Banner tone="attention">{trouble || failure}</Banner> : null}
       <View style={styles.row}>
         <View style={styles.label}>
           <Txt variant="headline">Zu zahlen</Txt>
@@ -126,11 +138,16 @@ export function PaySheet({ total, mode, serve, payment, change: update, sending,
   );
 }
 
-/** Offener Vorgang ohne Bestätigung. Bis er geklärt ist, geht an diesem Gerät nichts anderes. */
-export function SaleNotice({ sales, state, online, card }: { sales: SaleClient; state?: SaleSnapshot; online: boolean; card?: Board['card'] }) {
+/** Offener Vorgang ohne Bestätigung, bei Karte in der Ansicht für den Gast. Bis er geklärt ist, geht an diesem Gerät nichts anderes. */
+export function SaleNotice({ sales, state, online, card, venue = '' }: { sales: SaleClient; state?: SaleSnapshot; online: boolean; card?: Board['card']; venue?: string }) {
   const { pending, unclear, sending, reason } = state ?? {};
   const charge = cardSale(pending);
-  if (state && charge) return <CardSheet key={charge.command.key} sales={sales} state={state} pending={charge} online={online} card={card} />;
+  if (state && (charge || state.verdict)) return (
+    <GuestCharge {...{ venue, online, card }} verdict={state.verdict} reason={state.reason} outcome={state.outcome} phone={state.phone}
+      charge={charge ? { card: charge.card, amountCents: charge.command.totalCents + charge.command.tipCents } : undefined}
+      answer={sales.simulate} cancel={sales.cancelCard} check={sales.retry} done={sales.handBack}
+      again={state.verdict && !state.verdict.paid && state.verdict.again ? sales.retryCard : undefined} />
+  );
   if (!pending || !unclear) return null;
   const sold = pending.kind === 'verkauf' ? pending : undefined;
   const due = sold ? sold.command.totalCents + sold.command.tipCents : 0;

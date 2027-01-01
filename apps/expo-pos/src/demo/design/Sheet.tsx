@@ -21,6 +21,8 @@ function watch(watcher: () => void) {
   return () => { watchers.delete(watcher); };
 }
 const currentGuest = () => guest;
+/** The same part for another window that covers the screen. */
+export const useSheetGuest = () => useSyncExternalStore(watch, currentGuest, currentGuest);
 
 /** When the last sheet left. A screen whose main action lies under the sheet's buttons ignores the second tap of a double tap. */
 export const sheetGuard = { closed: 0 };
@@ -63,7 +65,7 @@ export function Sheet({
   const { wide, height } = useLayoutMetrics();
   const insets = useSafeAreaInsets();
   const { reduced } = useMotion();
-  const shared = useSyncExternalStore(watch, currentGuest, currentGuest);
+  const shared = useSheetGuest();
   const [mounted, setMounted] = useState(visible);
   const progress = useSharedValue(0);
   // Mount as soon as it becomes visible; unmount only after the exit animation.

@@ -45,7 +45,7 @@ export { StatusBadge } from './StatusBadge';
 export type { StatusBadgeProps } from './StatusBadge';
 export { Avatar, initials } from './Avatar';
 export type { AvatarProps } from './Avatar';
-export { setSheetGuest, Sheet, sheetGuard } from './Sheet';
+export { setSheetGuest, Sheet, sheetGuard, useSheetGuest } from './Sheet';
 export type { SheetProps } from './Sheet';
 export { ToastProvider, useToast, useToastInset } from './Toast';
 export type { ToastOptions, ToastTone } from './Toast';

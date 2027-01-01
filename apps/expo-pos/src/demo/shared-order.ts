@@ -3,6 +3,7 @@ import { lineKey, lineName, lineOptions, linePrice } from '../../../../packages/
 import {
   allPartiesFinished, billable, canCheckoutParty, openItems, partPaid, partyFinished, partyTickets, tableParties, unpaid, type OpenItem,
 } from '../../../../packages/shift/parties';
+import { chargeName } from './cafe-card';
 import { placeName } from './place';
 
 export type Workstation = 'service' | Station;
@@ -136,6 +137,7 @@ export function tableState(table: SharedTable, board?: Board, confirmed?: TestRe
   if (table.status === 'seated') return { label: 'Übernehmen', tone: 'attention', rank: 1 } as const;
   if (table.status === 'free') return { label: 'Frei', tone: 'neutral', rank: 4 } as const;
   if (table.tickets.some(t => t.status === 'ready')) return { label: 'Servieren', tone: 'positive', rank: 0 } as const;
+  if (table.card) return { label: chargeName(table.card), tone: 'accent', rank: 3, amount: table.card.amountCents } as const;
   if (board?.tableParties) {
     if (allPartiesFinished(table)) return { label: 'Abräumen', tone: 'positive', rank: 2 } as const;
     const due = tableParties(table).filter(p => !partyFinished(p) && payable(table, p.id));

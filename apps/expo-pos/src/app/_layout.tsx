@@ -3,6 +3,7 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppUpdates } from '../demo/app-update';
+import { PhoneHost } from '../demo/cafe-phone-host';
 import { CafeTerminal } from '../demo/cafe-terminal';
 import { cafeMode } from '../demo/cafe-transport';
 import { DemoProvider } from '../demo/context';
@@ -13,6 +14,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <ToastProvider>
         <AppUpdates />
+        <PhoneHost />
         <StatusBar style={cafeMode ? "dark" : "light"} />
         {cafeMode ? (
           <Stack screenLayout={() => <CafeTerminal />} screenOptions={{ headerShown: false }} />

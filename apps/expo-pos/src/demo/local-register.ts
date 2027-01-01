@@ -1,12 +1,14 @@
 import type {
-  Action, Board, Reply, Request, SharedTable, TestCheckout, TestCheckoutResult, TestReceipt, Ticket, TicketLine,
+  Action, Board, CheckoutCardPayment, Reply, Request, SharedTable, TestCheckout, TestCheckoutResult, TestReceipt, Ticket, TicketLine,
 } from '../../../../packages/shift/live';
 import { optionQuote } from '../../../../packages/shift/order-options';
 import { allPartiesFinished, applyPartyAction, canCheckoutParty, PartyError, partyFinished, partyLabel, partyTickets, selectedParty } from '../../../../packages/shift/parties';
 import { firstTakeaway, takeawayDesk, takeawayLabel } from '../../../../packages/shift/takeaway';
 import type { Transport } from '../../../../packages/shift/transport';
 import type { ManageCommand, ManageResult, Plan } from './cafe-protocol';
+import { TableCards } from './cafe-table-card';
 import { initialGroups, products, seedCatalog } from './catalog-seed';
+import { demoCard, localCard } from './local-card';
 import { maxQuantity, stationName, totalFor } from './shared-order';
 import { businessDateFor } from './time';
 
@@ -20,7 +22,8 @@ function emptyBoard(at: string, plan?: Plan): Board {
     revision: 0, businessDate: date, venue: 'Café Ufer', events: [],
     control: { date, version: 0, open: true, start: '08:55', end: '18:15', devices: ['Dieses Gerät'] },
     businessTotals: { date, orderCount: 0, orderCents: 0, receiptCount: 0, testRevenueCents: 0 },
-    ...(plan ? { plan, catalogRevision: 1 } : { testCheckout: true, tableParties: true, guestCount: true, takeaway: true }), orderOptions: true,
+    card: demoCard,
+    ...(plan ? { plan, catalogRevision: 1 } : { cardCheckout: true, testCheckout: true, tableParties: true, guestCount: true, takeaway: true }), orderOptions: true,
     tables: plan ? [] : [4, 2, 6, 4, 2, 4].map((seats, i) => ({
       id: i + 1, room: i < 4 ? 'Restaurant' : 'Terrasse', seats, version: 0,
       guests: 0, status: 'free', since: null, visitId: null, tickets: [],
@@ -122,6 +125,7 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
   function apply({ key, tableId, expectedVersion, action }: Request) {
     const table = board.tables.find(t => t.id === tableId && t.version === expectedVersion);
     const at = now();
+    if (table?.card && action.kind !== 'ready' && action.kind !== 'serve' && action.kind !== 'recall') return { key, ok: false, message: 'Hier läuft gerade eine Kartenzahlung.' };
     if (board.control?.open && table && (action.kind === 'splitParty' || action.kind === 'addParty' || action.kind === 'closeParty' || action.kind === 'guests')) {
       try {
         const change = applyPartyAction(table, action, () => 'group-' + board.revision);
@@ -167,19 +171,26 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
       return { board, actor, result };
     },
   };
-  async function checkout(command: TestCheckout): Promise<TestCheckoutResult> {
-    const { key, tableId, expectedVersion, visitId, method, tipCents, serviceMode } = command;
-    const prior = payments.get(key);
-    if (prior) return prior;
+  /** Rechnung zu einer Zahlung, mit denselben Prüfungen für Bar und Karte. */
+  function bill({ tableId, expectedVersion, visitId, partyId, method, tipCents }: TestCheckout) {
     const table = board.tables.find(t => t.id === tableId && t.version === expectedVersion && t.visitId === visitId);
-    const party = table && selectedParty(table, command.partyId);
+    const party = table && selectedParty(table, partyId);
     const tickets = table && party ? partyTickets(table, party.id) : [];
     const totalCents = totalFor(tickets.flatMap(t => t.lines), board.products);
+    if (!board.control?.open || !table || table.card || !party || !canCheckoutParty(table, party.id) || totalCents == null || !Number.isSafeInteger(tipCents)
+      || tipCents < 0 || tipCents > 999999 || (method !== 'bar' && method !== 'karte')) return undefined;
+    return { table, party, tickets, totalCents };
+  }
+  const refusedBill = 'Bitte die Bestellung und die Testzahlung prüfen.';
+  async function checkout(command: TestCheckout): Promise<TestCheckoutResult> {
+    const { key, tableId, method, tipCents, serviceMode } = command;
+    const prior = payments.get(key);
+    if (prior) return prior;
+    const due = bill(command);
     let result: TestCheckoutResult;
-    if (!board.control?.open || !table || !party || !canCheckoutParty(table, party.id) || totalCents == null || !Number.isSafeInteger(tipCents)
-      || tipCents < 0 || tipCents > 999999 || (method !== 'bar' && method !== 'karte')) {
-      result = { key, ok: false, message: 'Bitte die Bestellung und die Testzahlung prüfen.' };
-    } else {
+    if (!due) result = { key, ok: false, message: refusedBill };
+    else {
+      const { table, party, tickets, totalCents } = due;
       const receipt = { number: 'DEMO-' + (sales.length + 1), totalCents, tipCents };
       const groupName = partyLabel(table, party.id);
       sales.unshift({ tableId, method, serviceMode, receipt, tickets, groupName, ...(table.takeaway ? { takeaway: table.label } : {}) });
@@ -192,6 +203,22 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
     payments.set(key, result);
     return result;
   }
+  let stored: string | null = null;
+  /** Kartenzahlung an Tisch und Mitnahme über das simulierte Gerät. Der Versuch hängt am Tisch, bis er entschieden ist. */
+  const cards = new TableCards({
+    store: { read: () => stored, write: value => { stored = value; }, flush: async () => {} }, id: transport.id,
+    line: localCard<TestCheckout, CheckoutCardPayment>({
+      check: command => {
+        const due = bill(command);
+        return due ? due.totalCents + command.tipCents : refusedBill;
+      },
+      book: checkout,
+      changed: ({ key, tableId, partyId }, { state, amountCents }) => {
+        const card = state === 'am-geraet' || state === 'unklar' ? { key, state, amountCents, ...(partyId ? { partyId } : {}) } : undefined;
+        board = { ...board, revision: board.revision + 1, tables: board.tables.map(t => t.id === tableId ? { ...t, card } : t) };
+      },
+    }),
+  });
   async function manage(command: ManageCommand): Promise<ManageResult> {
     const prior = changes.get(command.key);
     if (prior) return prior;
@@ -213,7 +240,7 @@ export function localRegister(now = () => new Date().toISOString(), plan?: Plan)
     return result;
   }
   return {
-    transport, checkout, checkoutPending: null, sales, manage, now,
+    transport, checkout, checkoutPending: null, cards, sales, manage, now,
     /** Aktueller Schichtstand, mit `patch` als neuer Stand. */
     board: (patch?: Partial<Board>) => {
       if (patch) board = { ...board, ...patch, revision: board.revision + 1 };

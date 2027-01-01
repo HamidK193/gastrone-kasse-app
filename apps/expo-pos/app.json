@@ -49,6 +49,12 @@
             ]
           }
         ]
+      },
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Kartenzahlungen brauchen den Standort des Geräts. Das verlangt der Zahlungsanbieter.",
+        "NSBluetoothAlwaysUsageDescription": "GastrOne verbindet sich darüber mit einem Kartengerät.",
+        "NSBluetoothPeripheralUsageDescription": "GastrOne verbindet sich darüber mit einem Kartengerät.",
+        "NSLocalNetworkUsageDescription": "GastrOne sucht darüber ein Kartengerät im Netz des Betriebs."
       }
     },
     "android": {

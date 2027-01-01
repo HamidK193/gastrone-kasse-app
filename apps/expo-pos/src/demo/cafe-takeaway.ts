@@ -3,11 +3,12 @@ import type { Board, SharedTable, TestReceipt } from '../../../../packages/shift
 import { allPartiesFinished } from '../../../../packages/shift/parties';
 import { openTakeaways } from '../../../../packages/shift/takeaway';
 import type { Tone } from './design/index';
+import { chargeName } from './cafe-card';
 import { calledName } from './place';
 import { matchesSearch, openFor } from './shared-order';
 
 export type TakeawayState = {
-  label: 'In Arbeit' | 'Kassieren' | 'Bezahlt · in Arbeit' | 'Abholbereit' | 'Ohne Artikel'; tone: Tone;
+  label: 'In Arbeit' | 'Kassieren' | 'Bezahlt · in Arbeit' | 'Abholbereit' | 'Ohne Artikel' | ReturnType<typeof chargeName>; tone: Tone;
   paid: boolean;
   /** Küche und Bar sind fertig. Es fehlt nur noch, was der Knopf sagt: „Kassieren“ oder „Abgeholt“. */
   done: boolean;
@@ -23,6 +24,7 @@ export function takeawayState(table: SharedTable, board: Board, confirmed?: Test
   if (confirmed || allPartiesFinished(table)) {
     return { paid: true, done: !busy, ...(busy ? { label: 'Bezahlt · in Arbeit', tone: 'accent' } : { label: 'Abholbereit', tone: 'positive' }) };
   }
+  if (table.card) return { paid: false, done: !busy, label: chargeName(table.card), tone: 'accent', amount: table.card.amountCents };
   // Alles storniert. Zu kassieren gibt es nichts, geschlossen wird sie in der Bestellung.
   if (!table.tickets.length) return { paid: false, done: false, label: 'Ohne Artikel', tone: 'neutral' };
   return { paid: false, done: !busy, ...(busy ? { label: 'In Arbeit', tone: 'accent' } : { label: 'Kassieren', tone: 'attention' }),
